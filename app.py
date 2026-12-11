@@ -2,13 +2,22 @@
 
 Arabic bot: /start subscribes, adhkar every hour by default
 (env ADHKAR_INTERVAL_MINUTES; user can pick 30min/1h/3h/6h, pause/resume),
-morning adhkar 06:00 and evening adhkar 18:00 Africa/Algiers time.
+morning adhkar 06:00, evening adhkar 18:00 and sleep adhkar 22:00
+Africa/Algiers time (sleep send optional per subscriber, toggle in
+settings; hour env ADHKAR_SLEEP_HOUR, global off ADHKAR_SLEEP_ENABLED=0).
 Periodic messages rotate formats: text -> voice note -> image card ->
 sticker -> text ... using pre-generated assets/ (cards/*.jpg,
 voice/*.ogg TTS, stickers/*.webp); missing asset falls back to text.
 Assets are also embedded in this file as a base64 zip (single-file
 deploy) and extracted to ASSETS_DIR on startup if missing.
-/dhikr random, /morning, /evening, /stop, /settings. SQLite subscribers.
+/dhikr random, /categories + per-category commands (/morning,
+/evening, /sleep, /afterprayer, /waking, /distress, /istighfar,
+/salawat, /travel, /food, /places, /duas), /stop, /settings.
+135 adhkar entries across 12 categories + general pool.
+SQLite subscribers.
+Groups/supergroups/channels: my_chat_member auto-registers the chat
+(default 1h) with welcome + setup buttons; settings admin-only;
+removal unsubscribes.
 Python stdlib only. Token from env BOT_TOKEN only.
 """
 import base64
@@ -33,6 +42,8 @@ DEFAULT_INTERVAL = int(os.environ.get("ADHKAR_INTERVAL_MINUTES", "60"))
 TZ = ZoneInfo(os.environ.get("ADHKAR_TZ", "Africa/Algiers"))
 MORNING_HOUR = int(os.environ.get("ADHKAR_MORNING_HOUR", "6"))
 EVENING_HOUR = int(os.environ.get("ADHKAR_EVENING_HOUR", "18"))
+SLEEP_HOUR = int(os.environ.get("ADHKAR_SLEEP_HOUR", "22"))
+SLEEP_ENABLED = os.environ.get("ADHKAR_SLEEP_ENABLED", "1") not in ("0", "false", "no")
 INTERVAL_CHOICES = [30, 60, 180, 360]
 ASSETS_DIR = os.environ.get(
     "ADHKAR_ASSETS_DIR",
@@ -18382,6 +18393,166 @@ EVENING_ADHKAR = [
 ]
 
 
+SLEEP_ADHKAR = [
+    ("آيَةُ الْكُرْسِيِّ: اللهُ لَا إِلَهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ ۚ لَا تَأْخُذُهُ سِنَةٌ وَلَا نَوْمٌ ۚ لَّهُ مَا فِي السَّمَاوَاتِ وَمَا فِي الْأَرْضِ ۗ مَن ذَا الَّذِي يَشْفَعُ عِندَهُ إِلَّا بِإِذْنِهِ ۚ يَعْلَمُ مَا بَيْنَ أَيْدِيهِمْ وَمَا خَلْفَهُمْ ۖ وَلَا يُحِيطُونَ بِشَيْءٍ مِّنْ عِلْمِهِ إِلَّا بِمَا شَاءَ ۚ وَسِعَ كُرْسِيُّهُ السَّمَاوَاتِ وَالْأَرْضَ ۖ وَلَا يَئُودُهُ حِفْظُهُمَا ۚ وَهُوَ الْعَلِيُّ الْعَظِيمُ", 1, "سورة البقرة 255 — رواه البخاري"),
+    ("آمَنَ الرَّسُولُ بِمَا أُنزِلَ إِلَيْهِ مِن رَّبِّهِ وَالْمُؤْمِنُونَ ۚ كُلٌّ آمَنَ بِاللَّهِ وَمَلَائِكَتِهِ وَكُتُبِهِ وَرُسُلِهِ لَا نُفَرِّقُ بَيْنَ أَحَدٍ مِّن رُّسُلِهِ ۚ وَقَالُوا سَمِعْنَا وَأَطَعْنَا ۖ غُفْرَانَكَ رَبَّنَا وَإِلَيْكَ الْمَصِيرُ ۝ لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا ۚ لَهَا مَا كَسَبَتْ وَعَلَيْهَا مَا اكْتَسَبَتْ ۗ رَبَّنَا لَا تُؤَاخِذْنَا إِن نَّسِينَا أَوْ أَخْطَأْنَا ۚ رَبَّنَا وَلَا تَحْمِلْ عَلَيْنَا إِصْرًا كَمَا حَمَلْتَهُ عَلَى الَّذِينَ مِن قَبْلِنَا ۚ رَبَّنَا وَلَا تُحَمِّلْنَا مَا لَا طَاقَةَ لَنَا بِهِ ۖ وَاعْفُ عَنَّا وَاغْفِرْ لَنَا وَارْحَمْنَا ۚ أَنتَ مَوْلَانَا فَانصُرْنَا عَلَى الْقَوْمِ الْكَافِرِينَ", 1, "آخر آيتين من سورة البقرة 285-286 — متفق عليه"),
+    ("الْمُعَوِّذَاتُ مَعَ النَّفْثِ وَمَسْحِ الْجَسَدِ: قُلْ هُوَ اللهُ أَحَدٌ ۝ اللهُ الصَّمَدُ ۝ لَمْ يَلِدْ وَلَمْ يُولَدْ ۝ وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ ۝ قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ ۝ مِن شَرِّ مَا خَلَقَ ۝ وَمِن شَرِّ غَاسِقٍ إِذَا وَقَبَ ۝ وَمِن شَرِّ النَّفَّاثَاتِ فِي الْعُقَدِ ۝ وَمِن شَرِّ حَاسِدٍ إِذَا حَسَدَ ۝ قُلْ أَعُوذُ بِرَبِّ النَّاسِ ۝ مَلِكِ النَّاسِ ۝ إِلَٰهِ النَّاسِ ۝ مِن شَرِّ الْوَسْوَاسِ الْخَنَّاسِ ۝ الَّذِي يُوَسْوِسُ فِي صُدُورِ النَّاسِ ۝ مِنَ الْجِنَّةِ وَالنَّاسِ", 3, "متفق عليه"),
+    ("بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا", 1, "متفق عليه"),
+    ("اللَّهُمَّ قِنِي عَذَابَكَ يَوْمَ تَبْعَثُ عِبَادَكَ", 3, "رواه أبو داود والترمذي"),
+    ("سُبْحَانَ اللهِ (33)، وَالْحَمْدُ لِلَّهِ (33)، وَاللهُ أَكْبَرُ (34)", 1, "متفق عليه"),
+    ("اللَّهُمَّ أَسْلَمْتُ نَفْسِي إِلَيْكَ، وَوَجَّهْتُ وَجْهِي إِلَيْكَ، وَفَوَّضْتُ أَمْرِي إِلَيْكَ، وَأَلْجَأْتُ ظَهْرِي إِلَيْكَ، رَغْبَةً وَرَهْبَةً إِلَيْكَ، لَا مَلْجَأَ وَلَا مَنْجَا مِنْكَ إِلَّا إِلَيْكَ، آمَنْتُ بِكِتَابِكَ الَّذِي أَنْزَلْتَ، وَبِنَبِيِّكَ الَّذِي أَرْسَلْتَ", 1, "متفق عليه"),
+    ("بِاسْمِكَ رَبِّي وَضَعْتُ جَنْبِي، وَبِكَ أَرْفَعُهُ، فَإِنْ أَمْسَكْتَ نَفْسِي فَارْحَمْهَا، وَإِنْ أَرْسَلْتَهَا فَاحْفَظْهَا بِمَا تَحْفَظُ بِهِ عِبَادَكَ الصَّالِحِينَ", 1, "متفق عليه"),
+    ("اللَّهُمَّ رَبَّ السَّمَاوَاتِ وَرَبَّ الْأَرْضِ وَرَبَّ الْعَرْشِ الْعَظِيمِ، رَبَّنَا وَرَبَّ كُلِّ شَيْءٍ، فَالِقَ الْحَبِّ وَالنَّوَى، وَمُنْزِلَ التَّوْرَاةِ وَالْإِنْجِيلِ وَالْفُرْقَانِ، أَعُوذُ بِكَ مِنْ شَرِّ كُلِّ شَيْءٍ أَنْتَ آخِذٌ بِنَاصِيَتِهِ، اللَّهُمَّ أَنْتَ الْأَوَّلُ فَلَيْسَ قَبْلَكَ شَيْءٌ، وَأَنْتَ الْآخِرُ فَلَيْسَ بَعْدَكَ شَيْءٌ، وَأَنْتَ الظَّاهِرُ فَلَيْسَ فَوْقَكَ شَيْءٌ، وَأَنْتَ الْبَاطِنُ فَلَيْسَ دُونَكَ شَيْءٌ، اقْضِ عَنَّا الدَّيْنَ وَأَغْنِنَا مِنَ الْفَقْرِ", 1, "رواه مسلم"),
+    ("الْحَمْدُ لِلَّهِ الَّذِي أَطْعَمَنَا وَسَقَانَا وَكَفَانَا وَآوَانَا، فَكَمْ مِمَّنْ لَا كَافِيَ لَهُ وَلَا مُؤْوِيَ", 1, "رواه مسلم"),
+]
+
+
+AFTER_PRAYER_ADHKAR = [
+    ("أَسْتَغْفِرُ اللهَ", 3, "بعد السلام من الصلاة — رواه مسلم"),
+    ("اللَّهُمَّ أَنْتَ السَّلَامُ وَمِنْكَ السَّلَامُ، تَبَارَكْتَ يَا ذَا الْجَلَالِ وَالْإِكْرَامِ", 1, "رواه مسلم"),
+    ("لَا إِلَهَ إِلَّا اللهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ، اللَّهُمَّ لَا مَانِعَ لِمَا أَعْطَيْتَ، وَلَا مُعْطِيَ لِمَا مَنَعْتَ، وَلَا يَنْفَعُ ذَا الْجَدِّ مِنْكَ الْجَدُّ", 1, "رواه مسلم"),
+    ("لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللهِ، لَا إِلَهَ إِلَّا اللهُ، وَلَا نَعْبُدُ إِلَّا إِيَّاهُ، لَهُ النِّعْمَةُ وَلَهُ الْفَضْلُ وَلَهُ الثَّنَاءُ الْحَسَنُ، لَا إِلَهَ إِلَّا اللهُ مُخْلِصِينَ لَهُ الدِّينَ وَلَوْ كَرِهَ الْكَافِرُونَ", 1, "رواه مسلم"),
+    ("سُبْحَانَ اللهِ (33)، وَالْحَمْدُ لِلَّهِ (33)، وَاللهُ أَكْبَرُ (33)، ثُمَّ تَمَامُ الْمِائَةِ: لَا إِلَهَ إِلَّا اللهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ", 1, "رواه مسلم"),
+    ("آيَةُ الْكُرْسِيِّ: اللهُ لَا إِلَهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ ۚ لَا تَأْخُذُهُ سِنَةٌ وَلَا نَوْمٌ ۚ لَّهُ مَا فِي السَّمَاوَاتِ وَمَا فِي الْأَرْضِ ۗ مَن ذَا الَّذِي يَشْفَعُ عِندَهُ إِلَّا بِإِذْنِهِ ۚ يَعْلَمُ مَا بَيْنَ أَيْدِيهِمْ وَمَا خَلْفَهُمْ ۖ وَلَا يُحِيطُونَ بِشَيْءٍ مِّنْ عِلْمِهِ إِلَّا بِمَا شَاءَ ۚ وَسِعَ كُرْسِيُّهُ السَّمَاوَاتِ وَالْأَرْضَ ۖ وَلَا يَئُودُهُ حِفْظُهُمَا ۚ وَهُوَ الْعَلِيُّ الْعَظِيمُ", 1, "بعد كل صلاة — رواه النسائي، سورة البقرة 255"),
+    ("قُلْ هُوَ اللهُ أَحَدٌ ۝ اللهُ الصَّمَدُ ۝ لَمْ يَلِدْ وَلَمْ يُولَدْ ۝ وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ ۝ قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ ۝ مِن شَرِّ مَا خَلَقَ ۝ وَمِن شَرِّ غَاسِقٍ إِذَا وَقَبَ ۝ وَمِن شَرِّ النَّفَّاثَاتِ فِي الْعُقَدِ ۝ وَمِن شَرِّ حَاسِدٍ إِذَا حَسَدَ ۝ قُلْ أَعُوذُ بِرَبِّ النَّاسِ ۝ مَلِكِ النَّاسِ ۝ إِلَٰهِ النَّاسِ ۝ مِن شَرِّ الْوَسْوَاسِ الْخَنَّاسِ ۝ الَّذِي يُوَسْوِسُ فِي صُدُورِ النَّاسِ ۝ مِنَ الْجِنَّةِ وَالنَّاسِ", 1, "المعوذات بعد كل صلاة — رواه أبو داود والترمذي"),
+    ("اللَّهُمَّ أَعِنِّي عَلَى ذِكْرِكَ وَشُكْرِكَ وَحُسْنِ عِبَادَتِكَ", 1, "رواه أبو داود والنسائي"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنَ الْجُبْنِ، وَأَعُوذُ بِكَ أَنْ أُرَدَّ إِلَى أَرْذَلِ الْعُمُرِ، وَأَعُوذُ بِكَ مِنْ فِتْنَةِ الدُّنْيَا، وَأَعُوذُ بِكَ مِنْ عَذَابِ الْقَبْرِ", 1, "رواه البخاري"),
+    ("رَبِّ قِنِي عَذَابَكَ يَوْمَ تَبْعَثُ عِبَادَكَ", 1, "رواه مسلم"),
+    ("اللَّهُمَّ اغْفِرْ لِي ذَنْبِي كُلَّهُ، دِقَّهُ وَجِلَّهُ، وَأَوَّلَهُ وَآخِرَهُ، وَعَلَانِيَتَهُ وَسِرَّهُ", 1, "رواه مسلم"),
+    ("لَا إِلَهَ إِلَّا اللهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ، يُحْيِي وَيُمِيتُ، وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ", 10, "بعد الفجر والمغرب — رواه الترمذي وأحمد"),
+]
+
+WAKING_ADHKAR = [
+    ("الْحَمْدُ لِلَّهِ الَّذِي أَحْيَانَا بَعْدَ مَا أَمَاتَنَا وَإِلَيْهِ النُّشُورُ", 1, "رواه البخاري"),
+    ("لَا إِلَهَ إِلَّا اللهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ، الْحَمْدُ لِلَّهِ، وَسُبْحَانَ اللهِ، وَلَا إِلَهَ إِلَّا اللهُ، وَاللهُ أَكْبَرُ، وَلَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللهِ، اللَّهُمَّ اغْفِرْ لِي", 1, "من تعار من الليل — رواه البخاري"),
+    ("الْحَمْدُ لِلَّهِ الَّذِي عَافَانِي فِي جَسَدِي، وَرَدَّ عَلَيَّ رُوحِي، وَأَذِنَ لِي بِذِكْرِهِ", 1, "رواه الترمذي"),
+    ("الْحَمْدُ لِلَّهِ الَّذِي رَدَّ عَلَيَّ رُوحِي وَعَافَانِي فِي جَسَدِي وَأَذِنَ لِي بِذِكْرِهِ", 1, "رواه أبو داود والترمذي"),
+    ("أَصْبَحْنَا عَلَى فِطْرَةِ الْإِسْلَامِ، وَعَلَى كَلِمَةِ الْإِخْلَاصِ، وَعَلَى دِينِ نَبِيِّنَا مُحَمَّدٍ ﷺ، وَعَلَى مِلَّةِ أَبِينَا إِبْرَاهِيمَ حَنِيفًا وَمَا كَانَ مِنَ الْمُشْرِكِينَ", 1, "رواه أحمد والنسائي"),
+    ("اللَّهُمَّ إِنِّي أَسْأَلُكَ خَيْرَ هَذَا الْيَوْمِ: فَتْحَهُ، وَنَصْرَهُ، وَنُورَهُ، وَبَرَكَتَهُ، وَهُدَاهُ، وَأَعُوذُ بِكَ مِنْ شَرِّ مَا فِيهِ وَشَرِّ مَا بَعْدَهُ", 1, "رواه أبو داود"),
+    ("اللَّهُمَّ مَا أَصْبَحَ بِي مِنْ نِعْمَةٍ أَوْ بِأَحَدٍ مِنْ خَلْقِكَ فَمِنْكَ وَحْدَكَ لَا شَرِيكَ لَكَ، فَلَكَ الْحَمْدُ وَلَكَ الشُّكْرُ", 1, "رواه أبو داود"),
+    ("اللَّهُمَّ عَافِنِي فِي بَدَنِي، اللَّهُمَّ عَافِنِي فِي سَمْعِي، اللَّهُمَّ عَافِنِي فِي بَصَرِي، لَا إِلَهَ إِلَّا أَنْتَ", 3, "رواه أبو داود"),
+]
+
+DISTRESS_ADHKAR = [
+    ("لَا إِلَهَ إِلَّا اللهُ الْعَظِيمُ الْحَلِيمُ، لَا إِلَهَ إِلَّا اللهُ رَبُّ الْعَرْشِ الْعَظِيمِ، لَا إِلَهَ إِلَّا اللهُ رَبُّ السَّمَاوَاتِ وَرَبُّ الْأَرْضِ وَرَبُّ الْعَرْشِ الْكَرِيمِ", 1, "دعاء الكرب — متفق عليه"),
+    ("اللَّهُمَّ رَحْمَتَكَ أَرْجُو، فَلَا تَكِلْنِي إِلَى نَفْسِي طَرْفَةَ عَيْنٍ، وَأَصْلِحْ لِي شَأْنِي كُلَّهُ، لَا إِلَهَ إِلَّا أَنْتَ", 1, "رواه أبو داود"),
+    ("لَا إِلَهَ إِلَّا أَنْتَ سُبْحَانَكَ إِنِّي كُنْتُ مِنَ الظَّالِمِينَ", 1, "دعوة ذي النون — رواه الترمذي، سورة الأنبياء 87"),
+    ("اللَّهُمَّ إِنِّي عَبْدُكَ، وَابْنُ عَبْدِكَ، وَابْنُ أَمَتِكَ، نَاصِيَتِي بِيَدِكَ، مَاضٍ فِيَّ حُكْمُكَ، عَدْلٌ فِيَّ قَضَاؤُكَ، أَسْأَلُكَ بِكُلِّ اسْمٍ هُوَ لَكَ سَمَّيْتَ بِهِ نَفْسَكَ، أَوْ أَنْزَلْتَهُ فِي كِتَابِكَ، أَوْ عَلَّمْتَهُ أَحَدًا مِنْ خَلْقِكَ، أَوِ اسْتَأْثَرْتَ بِهِ فِي عِلْمِ الْغَيْبِ عِنْدَكَ، أَنْ تَجْعَلَ الْقُرْآنَ رَبِيعَ قَلْبِي، وَنُورَ صَدْرِي، وَجَلَاءَ حُزْنِي، وَذَهَابَ هَمِّي", 1, "رواه أحمد"),
+    ("حَسْبُنَا اللهُ وَنِعْمَ الْوَكِيلُ", 1, "سورة آل عمران 173 — رواه البخاري"),
+    ("اللَّهُمَّ اكْفِنِي بِحَلَالِكَ عَنْ حَرَامِكَ، وَأَغْنِنِي بِفَضْلِكَ عَمَّنْ سِوَاكَ", 1, "رواه الترمذي"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنْ جَهْدِ الْبَلَاءِ، وَدَرَكِ الشَّقَاءِ، وَسُوءِ الْقَضَاءِ، وَشَمَاتَةِ الْأَعْدَاءِ", 1, "متفق عليه"),
+    ("اللَّهُمَّ مُصَرِّفَ الْقُلُوبِ صَرِّفْ قُلُوبَنَا عَلَى طَاعَتِكَ", 1, "رواه مسلم"),
+    ("اللَّهُمَّ آتِ نَفْسِي تَقْوَاهَا، وَزَكِّهَا أَنْتَ خَيْرُ مَنْ زَكَّاهَا، أَنْتَ وَلِيُّهَا وَمَوْلَاهَا", 1, "رواه مسلم"),
+    ("اللَّهُمَّ لَا سَهْلَ إِلَّا مَا جَعَلْتَهُ سَهْلًا، وَأَنْتَ تَجْعَلُ الْحَزْنَ إِذَا شِئْتَ سَهْلًا", 1, "رواه ابن حبان"),
+]
+
+ISTIGHFAR_ADHKAR = [
+    ("أَسْتَغْفِرُ اللهَ وَأَتُوبُ إِلَيْهِ", 100, "متفق عليه"),
+    ("رَبِّ اغْفِرْ لِي وَتُبْ عَلَيَّ، إِنَّكَ أَنْتَ التَّوَّابُ الرَّحِيمُ", 100, "رواه أبو داود والترمذي"),
+    ("اللَّهُمَّ إِنَّكَ عَفُوٌّ تُحِبُّ الْعَفْوَ فَاعْفُ عَنِّي", 1, "رواه الترمذي وابن ماجه"),
+    ("رَبَّنَا ظَلَمْنَا أَنفُسَنَا وَإِن لَّمْ تَغْفِرْ لَنَا وَتَرْحَمْنَا لَنَكُونَنَّ مِنَ الْخَاسِرِينَ", 1, "سورة الأعراف 23"),
+    ("اللَّهُمَّ اغْفِرْ لِي خَطِيئَتِي وَجَهْلِي، وَإِسْرَافِي فِي أَمْرِي، وَمَا أَنْتَ أَعْلَمُ بِهِ مِنِّي", 1, "متفق عليه"),
+    ("اللَّهُمَّ اغْفِرْ لِي مَا قَدَّمْتُ وَمَا أَخَّرْتُ، وَمَا أَسْرَرْتُ وَمَا أَعْلَنْتُ، وَمَا أَسْرَفْتُ، وَمَا أَنْتَ أَعْلَمُ بِهِ مِنِّي، أَنْتَ الْمُقَدِّمُ وَأَنْتَ الْمُؤَخِّرُ، لَا إِلَهَ إِلَّا أَنْتَ", 1, "متفق عليه"),
+    ("اللَّهُمَّ إِنِّي ظَلَمْتُ نَفْسِي ظُلْمًا كَثِيرًا، وَلَا يَغْفِرُ الذُّنُوبَ إِلَّا أَنْتَ، فَاغْفِرْ لِي مَغْفِرَةً مِنْ عِنْدِكَ وَارْحَمْنِي، إِنَّكَ أَنْتَ الْغَفُورُ الرَّحِيمُ", 1, "متفق عليه"),
+    ("رَبِّ اغْفِرْ لِي خَطَايَايَ يَوْمَ الدِّينِ", 1, "رواه مسلم"),
+    ("اللَّهُمَّ اغْفِرْ لِي وَارْحَمْنِي وَاهْدِنِي وَعَافِنِي وَارْزُقْنِي", 1, "رواه مسلم"),
+    ("رَبَّنَا اغْفِرْ لَنَا ذُنُوبَنَا وَإِسْرَافَنَا فِي أَمْرِنَا وَثَبِّتْ أَقْدَامَنَا وَانصُرْنَا عَلَى الْقَوْمِ الْكَافِرِينَ", 1, "سورة آل عمران 147"),
+]
+
+SALAWAT_ADHKAR = [
+    ("اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ", 1, "الصلاة الإبراهيمية — متفق عليه"),
+    ("اللَّهُمَّ بَارِكْ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ", 1, "متفق عليه"),
+    ("اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى أَزْوَاجِهِ وَذُرِّيَّتِهِ، كَمَا صَلَّيْتَ عَلَى آلِ إِبْرَاهِيمَ، وَبَارِكْ عَلَى مُحَمَّدٍ وَعَلَى أَزْوَاجِهِ وَذُرِّيَّتِهِ، كَمَا بَارَكْتَ عَلَى آلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ", 1, "متفق عليه"),
+    ("اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ عَبْدِكَ وَرَسُولِكَ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ، وَبَارِكْ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ", 1, "رواه البخاري"),
+    ("اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ النَّبِيِّ الْأُمِّيِّ وَعَلَى آلِ مُحَمَّدٍ", 1, "رواه أبو داود"),
+    ("اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَآلِ مُحَمَّدٍ، وَبَارِكْ عَلَى مُحَمَّدٍ وَآلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ وَبَارَكْتَ عَلَى إِبْرَاهِيمَ وَآلِ إِبْرَاهِيمَ، إِنَّكَ حَمِيدٌ مَجِيدٌ", 1, "رواه النسائي"),
+    ("اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا صَلَّيْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ، وَبَارِكْ عَلَى مُحَمَّدٍ وَعَلَى آلِ مُحَمَّدٍ، كَمَا بَارَكْتَ عَلَى إِبْرَاهِيمَ وَعَلَى آلِ إِبْرَاهِيمَ فِي الْعَالَمِينَ، إِنَّكَ حَمِيدٌ مَجِيدٌ", 1, "رواه مسلم"),
+    ("اللَّهُمَّ صَلِّ وَسَلِّمْ وَبَارِكْ عَلَى نَبِيِّنَا مُحَمَّدٍ", 10, "رواه مسلم في فضل الصلاة عليه ﷺ"),
+]
+
+TRAVEL_ADHKAR = [
+    ("اللهُ أَكْبَرُ، اللهُ أَكْبَرُ، اللهُ أَكْبَرُ، سُبْحَانَ الَّذِي سَخَّرَ لَنَا هَذَا وَمَا كُنَّا لَهُ مُقْرِنِينَ، وَإِنَّا إِلَى رَبِّنَا لَمُنْقَلِبُونَ، اللَّهُمَّ إِنَّا نَسْأَلُكَ فِي سَفَرِنَا هَذَا الْبِرَّ وَالتَّقْوَى، وَمِنَ الْعَمَلِ مَا تَرْضَى", 1, "دعاء السفر — رواه مسلم"),
+    ("اللَّهُمَّ هَوِّنْ عَلَيْنَا سَفَرَنَا هَذَا وَاطْوِ عَنَّا بُعْدَهُ", 1, "رواه مسلم"),
+    ("اللَّهُمَّ أَنْتَ الصَّاحِبُ فِي السَّفَرِ، وَالْخَلِيفَةُ فِي الْأَهْلِ", 1, "رواه مسلم"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنْ وَعْثَاءِ السَّفَرِ، وَكَآبَةِ الْمَنْظَرِ، وَسُوءِ الْمُنْقَلَبِ فِي الْمَالِ وَالْأَهْلِ", 1, "رواه مسلم"),
+    ("سَمِعَ سَامِعٌ بِحَمْدِ اللهِ وَحُسْنِ بَلَائِهِ عَلَيْنَا، رَبَّنَا صَاحِبْنَا وَأَفْضِلْ عَلَيْنَا، عَائِذًا بِاللهِ مِنَ النَّارِ", 1, "رواه مسلم"),
+    ("اللَّهُمَّ اطْوِ لَنَا الْأَرْضَ وَهَوِّنْ عَلَيْنَا السَّفَرَ", 1, "رواه أبو داود والترمذي"),
+    ("آيِبُونَ، تَائِبُونَ، عَابِدُونَ، لِرَبِّنَا حَامِدُونَ", 1, "عند الرجوع من السفر — متفق عليه"),
+    ("أَعُوذُ بِكَلِمَاتِ اللهِ التَّامَّاتِ مِنْ شَرِّ مَا خَلَقَ", 1, "عند نزول منزل في السفر — رواه مسلم"),
+]
+
+FOOD_ADHKAR = [
+    ("بِسْمِ اللهِ", 1, "قبل الطعام — متفق عليه"),
+    ("بِسْمِ اللهِ فِي أَوَّلِهِ وَآخِرِهِ", 1, "إذا نسي التسمية في أوله — رواه أبو داود والترمذي"),
+    ("الْحَمْدُ لِلَّهِ الَّذِي أَطْعَمَنِي هَذَا وَرَزَقَنِيهِ مِنْ غَيْرِ حَوْلٍ مِنِّي وَلَا قُوَّةٍ", 1, "بعد الطعام — رواه أبو داود والترمذي"),
+    ("الْحَمْدُ لِلَّهِ كَثِيرًا طَيِّبًا مُبَارَكًا فِيهِ، غَيْرَ مَكْفِيٍّ وَلَا مُوَدَّعٍ وَلَا مُسْتَغْنًى عَنْهُ رَبَّنَا", 1, "رواه البخاري"),
+    ("الْحَمْدُ لِلَّهِ الَّذِي كَفَانَا وَأَرْوَانَا، غَيْرَ مَكْفِيٍّ وَلَا مَكْفُورٍ", 1, "رواه البخاري"),
+    ("اللَّهُمَّ بَارِكْ لَنَا فِيهِ وَأَطْعِمْنَا خَيْرًا مِنْهُ", 1, "عند شرب اللبن — رواه أبو داود والترمذي"),
+    ("أَفْطَرَ عِنْدَكُمُ الصَّائِمُونَ، وَأَكَلَ طَعَامَكُمُ الْأَبْرَارُ، وَصَلَّتْ عَلَيْكُمُ الْمَلَائِكَةُ", 1, "الدعاء للمضيف — رواه أبو داود"),
+    ("اللَّهُمَّ أَطْعِمْ مَنْ أَطْعَمَنِي، وَاسْقِ مَنْ سَقَانِي", 1, "رواه مسلم"),
+]
+
+PLACES_ADHKAR = [
+    ("بِسْمِ اللهِ، تَوَكَّلْتُ عَلَى اللهِ، وَلَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللهِ", 1, "عند الخروج من المنزل — رواه أبو داود والترمذي"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ أَنْ أَضِلَّ أَوْ أُضَلَّ، أَوْ أَزِلَّ أَوْ أُزَلَّ، أَوْ أَظْلِمَ أَوْ أُظْلَمَ، أَوْ أَجْهَلَ أَوْ يُجْهَلَ عَلَيَّ", 1, "عند الخروج من المنزل — رواه أبو داود والترمذي"),
+    ("بِسْمِ اللهِ وَلَجْنَا، وَبِسْمِ اللهِ خَرَجْنَا، وَعَلَى رَبِّنَا تَوَكَّلْنَا", 1, "عند دخول المنزل — رواه أبو داود"),
+    ("أَعُوذُ بِاللهِ الْعَظِيمِ، وَبِوَجْهِهِ الْكَرِيمِ، وَسُلْطَانِهِ الْقَدِيمِ، مِنَ الشَّيْطَانِ الرَّجِيمِ", 1, "عند دخول المسجد — رواه أبو داود"),
+    ("بِسْمِ اللهِ، وَالصَّلَاةُ وَالسَّلَامُ عَلَى رَسُولِ اللهِ، اللَّهُمَّ افْتَحْ لِي أَبْوَابَ رَحْمَتِكَ", 1, "عند دخول المسجد — رواه مسلم والترمذي"),
+    ("بِسْمِ اللهِ، وَالصَّلَاةُ وَالسَّلَامُ عَلَى رَسُولِ اللهِ، اللَّهُمَّ إِنِّي أَسْأَلُكَ مِنْ فَضْلِكَ", 1, "عند الخروج من المسجد — رواه مسلم"),
+    ("اللَّهُمَّ اعْصِمْنِي مِنَ الشَّيْطَانِ الرَّجِيمِ", 1, "عند الخروج من المسجد — رواه ابن ماجه"),
+    ("بِسْمِ اللهِ", 1, "قبل دخول الخلاء — رواه الترمذي وابن ماجه"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنَ الْخُبُثِ وَالْخَبَائِثِ", 1, "عند دخول الخلاء — متفق عليه"),
+    ("غُفْرَانَكَ", 1, "عند الخروج من الخلاء — رواه أبو داود والترمذي"),
+    ("الْحَمْدُ لِلَّهِ الَّذِي أَذْهَبَ عَنِّي الْأَذَى وَعَافَانِي", 1, "عند الخروج من الخلاء — رواه ابن ماجه"),
+    ("السَّلَامُ عَلَيْكُمْ وَرَحْمَةُ اللهِ وَبَرَكَاتُهُ", 1, "عند دخول المنزل والمسجد — سورة النور 61"),
+]
+
+GENERAL_DUAS = [
+    ("رَبَّنَا آتِنَا فِي الدُّنْيَا حَسَنَةً وَفِي الْآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ", 1, "سورة البقرة 201 — متفق عليه"),
+    ("رَبَّنَا لَا تُزِغْ قُلُوبَنَا بَعْدَ إِذْ هَدَيْتَنَا وَهَبْ لَنَا مِن لَّدُنكَ رَحْمَةً ۚ إِنَّكَ أَنتَ الْوَهَّابُ", 1, "سورة آل عمران 8"),
+    ("رَبِّ اشْرَحْ لِي صَدْرِي ۝ وَيَسِّرْ لِي أَمْرِي", 1, "سورة طه 25-26"),
+    ("رَبَّنَا هَبْ لَنَا مِنْ أَزْوَاجِنَا وَذُرِّيَّاتِنَا قُرَّةَ أَعْيُنٍ وَاجْعَلْنَا لِلْمُتَّقِينَ إِمَامًا", 1, "سورة الفرقان 74"),
+    ("رَبَّنَا اغْفِرْ لِي وَلِوَالِدَيَّ وَلِلْمُؤْمِنِينَ يَوْمَ يَقُومُ الْحِسَابُ", 1, "سورة إبراهيم 41"),
+    ("اللَّهُمَّ إِنِّي أَسْأَلُكَ الْجَنَّةَ وَأَعُوذُ بِكَ مِنَ النَّارِ", 1, "رواه أبو داود"),
+    ("اللَّهُمَّ إِنِّي أَسْأَلُكَ مِنَ الْخَيْرِ كُلِّهِ عَاجِلِهِ وَآجِلِهِ، مَا عَلِمْتُ مِنْهُ وَمَا لَمْ أَعْلَمْ، وَأَعُوذُ بِكَ مِنَ الشَّرِّ كُلِّهِ عَاجِلِهِ وَآجِلِهِ، مَا عَلِمْتُ مِنْهُ وَمَا لَمْ أَعْلَمْ", 1, "رواه ابن ماجه"),
+    ("اللَّهُمَّ اهْدِنِي وَسَدِّدْنِي", 1, "رواه مسلم"),
+    ("اللَّهُمَّ إِنِّي أَسْأَلُكَ الْهُدَى وَالتُّقَى وَالْعَفَافَ وَالْغِنَى", 1, "رواه مسلم"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنْ عِلْمٍ لَا يَنْفَعُ، وَمِنْ قَلْبٍ لَا يَخْشَعُ، وَمِنْ نَفْسٍ لَا تَشْبَعُ، وَمِنْ دَعْوَةٍ لَا يُسْتَجَابُ لَهَا", 1, "رواه مسلم"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنْ زَوَالِ نِعْمَتِكَ، وَتَحَوُّلِ عَافِيَتِكَ، وَفُجَاءَةِ نِقْمَتِكَ، وَجَمِيعِ سَخَطِكَ", 1, "رواه مسلم"),
+    ("يَا مُقَلِّبَ الْقُلُوبِ ثَبِّتْ قَلْبِي عَلَى دِينِكَ", 1, "رواه الترمذي"),
+    ("اللَّهُمَّ إِنِّي أَسْأَلُكَ حُبَّكَ، وَحُبَّ مَنْ يُحِبُّكَ، وَالْعَمَلَ الَّذِي يُبَلِّغُنِي حُبَّكَ", 1, "رواه الترمذي"),
+    ("اللَّهُمَّ اجْعَلْ فِي قَلْبِي نُورًا، وَفِي بَصَرِي نُورًا، وَفِي سَمْعِي نُورًا، وَعَنْ يَمِينِي نُورًا، وَعَنْ يَسَارِي نُورًا، وَفَوْقِي نُورًا، وَتَحْتِي نُورًا، وَأَمَامِي نُورًا، وَخَلْفِي نُورًا، وَاجْعَلْ لِي نُورًا", 1, "متفق عليه"),
+    ("اللَّهُمَّ لَكَ أَسْلَمْتُ، وَبِكَ آمَنْتُ، وَعَلَيْكَ تَوَكَّلْتُ، وَإِلَيْكَ أَنَبْتُ، وَبِكَ خَاصَمْتُ، اللَّهُمَّ إِنِّي أَعُوذُ بِعِزَّتِكَ لَا إِلَهَ إِلَّا أَنْتَ أَنْ تُضِلَّنِي، أَنْتَ الْحَيُّ الَّذِي لَا يَمُوتُ، وَالْجِنُّ وَالْإِنْسُ يَمُوتُونَ", 1, "متفق عليه"),
+    ("اللَّهُمَّ إِنِّي أَعُوذُ بِكَ مِنَ الْعَجْزِ وَالْكَسَلِ، وَالْجُبْنِ وَالْهَرَمِ وَالْبُخْلِ، وَأَعُوذُ بِكَ مِنْ عَذَابِ الْقَبْرِ، وَأَعُوذُ بِكَ مِنْ فِتْنَةِ الْمَحْيَا وَالْمَمَاتِ", 1, "متفق عليه"),
+]
+
+# key -> (title, command, items). Order = menu order.
+CATEGORIES = {
+    "morning": ("🌅 أذكار الصباح", "/morning", MORNING_ADHKAR),
+    "evening": ("🌇 أذكار المساء", "/evening", EVENING_ADHKAR),
+    "sleep": ("🌙 أذكار النوم", "/sleep", SLEEP_ADHKAR),
+    "afterprayer": ("🕌 أذكار بعد الصلاة", "/afterprayer", AFTER_PRAYER_ADHKAR),
+    "waking": ("🌄 أذكار الاستيقاظ", "/waking", WAKING_ADHKAR),
+    "distress": ("🤲 أدعية الهم والكرب", "/distress", DISTRESS_ADHKAR),
+    "istighfar": ("💧 الاستغفار والتوبة", "/istighfar", ISTIGHFAR_ADHKAR),
+    "salawat": ("ﷺ الصلاة على النبي", "/salawat", SALAWAT_ADHKAR),
+    "travel": ("✈️ أدعية السفر", "/travel", TRAVEL_ADHKAR),
+    "food": ("🍽️ أدعية الطعام والشراب", "/food", FOOD_ADHKAR),
+    "places": ("🏠 المنزل والمسجد والخلاء", "/places", PLACES_ADHKAR),
+    "duas": ("📖 أدعية عامة من القرآن والسنة", "/duas", GENERAL_DUAS),
+}
+COMMAND_CATEGORIES = {cmd: key for key, (_, cmd, _) in CATEGORIES.items()}
+NEW_CATEGORY_KEYS = [k for k in CATEGORIES if k not in ("morning", "evening", "sleep")]
+ADHKAR_COUNTS = {"general": len(GENERAL_ADHKAR),
+                 **{k: len(items) for k, (_, _, items) in CATEGORIES.items()}}
+TOTAL_ADHKAR = sum(ADHKAR_COUNTS.values())
+# Periodic pool: (item, asset_index or None). Original general adhkar keep
+# their generated card/voice/sticker assets; new entries are text fallback
+# when a media format comes up (no generated media for them yet).
+PERIODIC_POOL = ([(item, i) for i, item in enumerate(GENERAL_ADHKAR)]
+                 + [(item, None) for k in NEW_CATEGORY_KEYS
+                    for item in CATEGORIES[k][2]])
+
 def format_dhikr(item):
     text, count, source = item
     return f"🌿 {text}\n\n🔁 التكرار: {count} مرة\n📚 {source}"
@@ -18392,6 +18563,20 @@ def format_collection(title, items):
     for i, (text, count, source) in enumerate(items, 1):
         lines.append(f"{i}. {text}\n   🔁 {count} مرة — {source}")
     return "\n".join(lines)
+
+
+def collection_chunks(title, items, limit=3800):
+    """Split a collection into Telegram-sized messages (<=4096 chars)."""
+    chunks, current = [], title
+    for i, (text, count, source) in enumerate(items, 1):
+        entry = f"\n\n{i}. {text}\n   🔁 {count} مرة — {source}"
+        if len(current) + len(entry) > limit and current != title:
+            chunks.append(current)
+            current = title + " (تابع)" + entry
+        else:
+            current += entry
+    chunks.append(current)
+    return chunks
 
 
 def interval_label(minutes):
@@ -18410,24 +18595,52 @@ class Store:
                 interval_minutes INTEGER NOT NULL DEFAULT 60,
                 paused INTEGER NOT NULL DEFAULT 0,
                 next_due REAL NOT NULL DEFAULT 0, created_at REAL,
-                format_counter INTEGER NOT NULL DEFAULT 0)""")
+                format_counter INTEGER NOT NULL DEFAULT 0,
+                chat_type TEXT NOT NULL DEFAULT 'private', title TEXT,
+                sleep_enabled INTEGER NOT NULL DEFAULT 1)""")
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(subscribers)")]
             if "format_counter" not in cols:
                 self.db.execute("ALTER TABLE subscribers ADD COLUMN "
                                 "format_counter INTEGER NOT NULL DEFAULT 0")
+            if "chat_type" not in cols:
+                self.db.execute("ALTER TABLE subscribers ADD COLUMN "
+                                "chat_type TEXT NOT NULL DEFAULT 'private'")
+            if "title" not in cols:
+                self.db.execute("ALTER TABLE subscribers ADD COLUMN title TEXT")
+            if "sleep_enabled" not in cols:
+                self.db.execute("ALTER TABLE subscribers ADD COLUMN "
+                                "sleep_enabled INTEGER NOT NULL DEFAULT 1")
             self.db.execute("""CREATE TABLE IF NOT EXISTS sent_log(
                 chat_id INTEGER, kind TEXT, day TEXT,
                 PRIMARY KEY(chat_id, kind, day))""")
 
-    def subscribe(self, chat_id, user_id=None, username="", now=None):
+    def subscribe(self, chat_id, user_id=None, username="", now=None,
+                  chat_type="private", title=""):
         now = time.time() if now is None else now
         with self.lock, self.db:
             self.db.execute(
-                """INSERT INTO subscribers(chat_id,user_id,username,interval_minutes,paused,next_due,created_at)
-                   VALUES(?,?,?,?,0,?,?)
+                """INSERT INTO subscribers(chat_id,user_id,username,interval_minutes,paused,next_due,created_at,chat_type,title)
+                   VALUES(?,?,?,?,0,?,?,?,?)
                    ON CONFLICT(chat_id) DO UPDATE SET user_id=excluded.user_id,
-                     username=excluded.username, paused=0""",
-                (chat_id, user_id, username, DEFAULT_INTERVAL, now + DEFAULT_INTERVAL * 60, now))
+                     username=excluded.username, paused=0,
+                     chat_type=excluded.chat_type, title=excluded.title""",
+                (chat_id, user_id, username, DEFAULT_INTERVAL,
+                 now + DEFAULT_INTERVAL * 60, now, chat_type, title))
+        return self.get(chat_id)
+
+    def ensure_subscriber(self, chat_id, user_id=None, username="", now=None,
+                          chat_type="group", title=""):
+        """Insert if missing (default interval, due in one interval);
+        if present only refresh chat_type/title, keeping settings/paused."""
+        now = time.time() if now is None else now
+        with self.lock, self.db:
+            self.db.execute(
+                """INSERT INTO subscribers(chat_id,user_id,username,interval_minutes,paused,next_due,created_at,chat_type,title)
+                   VALUES(?,?,?,?,0,?,?,?,?)
+                   ON CONFLICT(chat_id) DO UPDATE SET
+                     chat_type=excluded.chat_type, title=excluded.title""",
+                (chat_id, user_id, username, DEFAULT_INTERVAL,
+                 now + DEFAULT_INTERVAL * 60, now, chat_type, title))
         return self.get(chat_id)
 
     def unsubscribe(self, chat_id):
@@ -18458,6 +18671,12 @@ class Store:
                 interval = row[0] if row else DEFAULT_INTERVAL
                 self.db.execute("UPDATE subscribers SET paused=0, next_due=? WHERE chat_id=?",
                                 (now + interval * 60, chat_id))
+        return self.get(chat_id)
+
+    def set_sleep_enabled(self, chat_id, enabled):
+        with self.lock, self.db:
+            self.db.execute("UPDATE subscribers SET sleep_enabled=? WHERE chat_id=?",
+                            (1 if enabled else 0, chat_id))
         return self.get(chat_id)
 
     def due_subscribers(self, now=None):
@@ -18505,12 +18724,17 @@ class Store:
 
 
 def scheduled_kind(now_dt):
-    """Return 'morning'/'evening' if now_dt (Algiers) is in that hour window."""
+    """Return 'morning'/'evening'/'sleep' if now_dt (Algiers) is in that hour."""
     if now_dt.hour == MORNING_HOUR:
         return "morning"
     if now_dt.hour == EVENING_HOUR:
         return "evening"
+    if SLEEP_ENABLED and now_dt.hour == SLEEP_HOUR:
+        return "sleep"
     return None
+
+
+COLLECTIONS = {k: (title, items) for k, (title, _, items) in CATEGORIES.items()}
 
 
 class Telegram:
@@ -18574,6 +18798,9 @@ class Telegram:
     def send_sticker(self, chat_id, path):
         return self.send_file("sendSticker", "sticker", chat_id, path)
 
+    def get_chat_member(self, chat_id, user_id):
+        return self.call("getChatMember", chat_id=chat_id, user_id=user_id)
+
     def send(self, chat_id, text, keyboard=None):
         params = {"chat_id": chat_id, "text": text}
         if keyboard:
@@ -18587,33 +18814,109 @@ def main_keyboard(sub):
         [{"text": "🌿 ذكر الآن", "callback_data": "dhikr"},
          {"text": "🌅 أذكار الصباح", "callback_data": "morning"}],
         [{"text": "🌇 أذكار المساء", "callback_data": "evening"},
-         {"text": "⚙️ الإعدادات", "callback_data": "settings"}],
-        [{"text": "▶️ استئناف" if paused else "⏸ إيقاف مؤقت",
+         {"text": "🌙 أذكار النوم", "callback_data": "sleep"}],
+        [{"text": "📚 تصنيفات الأذكار", "callback_data": "categories"}],
+        [{"text": "⚙️ الإعدادات", "callback_data": "settings"},
+         {"text": "▶️ استئناف" if paused else "⏸ إيقاف مؤقت",
           "callback_data": "resume" if paused else "pause"}],
     ]
 
 
+
+def categories_keyboard():
+    buttons = [{"text": f"{title} ({len(items)})", "callback_data": f"cat:{key}"}
+               for key, (title, _, items) in CATEGORIES.items()]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([{"text": "⬅️ رجوع", "callback_data": "home"}])
+    return rows
+
+
 def settings_keyboard(sub):
     current = sub["interval_minutes"] if sub else DEFAULT_INTERVAL
+    sleep_on = bool(sub.get("sleep_enabled", 1)) if sub else True
     row = [{"text": ("✅ " if m == current else "") + interval_label(m),
             "callback_data": f"interval:{m}"} for m in INTERVAL_CHOICES]
     return [row[:2], row[2:],
             [{"text": "⏸ إيقاف مؤقت" if not (sub and sub.get("paused")) else "▶️ استئناف",
               "callback_data": "pause" if not (sub and sub.get("paused")) else "resume"},
              {"text": "🚫 إلغاء الاشتراك", "callback_data": "stop"}],
+            [{"text": f"🌙 أذكار النوم {SLEEP_HOUR:02d}:00: "
+                      + ("✅ مفعلة" if sleep_on else "⏸ موقوفة"),
+              "callback_data": "sleep_toggle"}],
             [{"text": "⬅️ رجوع", "callback_data": "home"}]]
+
+
+GROUP_CHAT_TYPES = ("group", "supergroup", "channel")
+ADMIN_STATUSES = ("administrator", "creator")
+ANONYMOUS_ADMIN_ID = 1087968824  # GroupAnonymousBot
 
 
 class Bot:
     def __init__(self, token, store=None):
         self.tg = Telegram(token)
         self.store = store or Store()
+        self.bot_username = os.environ.get("BOT_USERNAME", "") or None
+
+    def is_admin(self, chat_id, chat_type, user_id, sender_chat_id=None):
+        """Private chat: the user is owner. Group/channel: Telegram admin
+        (or anonymous admin posting as the group itself)."""
+        if chat_type == "private" or not chat_type:
+            return True
+        if sender_chat_id is not None and sender_chat_id == chat_id:
+            return True
+        if user_id == ANONYMOUS_ADMIN_ID:
+            return True
+        if not user_id:
+            return False
+        resp = self.tg.get_chat_member(chat_id, user_id)
+        status = ((resp or {}).get("result") or {}).get("status")
+        return status in ADMIN_STATUSES
+
+    def group_welcome_text(self, sub):
+        kind = {"channel": "القناة", "group": "المجموعة",
+                "supergroup": "المجموعة"}.get(sub.get("chat_type"), "المجموعة")
+        return (f"🌿 السلام عليكم ورحمة الله وبركاته\n\n"
+                f"تم تفعيل {BOT_NAME} في هذه {kind} ✅\n"
+                f"سأنشر ذكراً {interval_label(sub['interval_minutes'])} تلقائياً "
+                f"(نص/صوتية/بطاقة/ملصق بالتناوب)، "
+                f"وأذكار الصباح على {MORNING_HOUR:02d}:00 وأذكار المساء على "
+                f"{EVENING_HOUR:02d}:00 وأذكار النوم على {SLEEP_HOUR:02d}:00 بتوقيت الجزائر.\n\n"
+                "المشرفون يقدرون يبدلون التكرار أو يوقفون النشر من الأزرار أسفله "
+                "أو بـ /settings، وإلغاء الاشتراك بـ /stop.")
+
+    def handle_my_chat_member(self, upd):
+        """Bot added to / removed from a chat: auto-register / unsubscribe."""
+        chat = upd.get("chat", {})
+        chat_id, chat_type = chat.get("id"), chat.get("type", "private")
+        old = (upd.get("old_chat_member") or {}).get("status")
+        new_member = upd.get("new_chat_member") or {}
+        new = new_member.get("status")
+        user = upd.get("from", {})
+        removed = new in ("left", "kicked") or (
+            new == "restricted" and not new_member.get("is_member", True))
+        if removed:
+            self.store.unsubscribe(chat_id)
+            return "unsubscribed"
+        if new not in ("member", "administrator", "creator"):
+            return None
+        if chat_type not in GROUP_CHAT_TYPES:
+            return None  # private unblock etc.: /start subscribes
+        already = self.store.get(chat_id) is not None
+        sub = self.store.ensure_subscriber(
+            chat_id, user.get("id"), user.get("username", ""),
+            chat_type=chat_type, title=chat.get("title", ""))
+        if already and old in ("member", "administrator", "creator", "restricted"):
+            return "already"  # e.g. promotion to admin: keep settings, no spam
+        self.tg.send(chat_id, self.group_welcome_text(sub), settings_keyboard(sub))
+        self.send_rotating_dhikr(chat_id)
+        return "subscribed"
 
     def welcome_text(self, sub):
         return (f"🌿 مرحباً بك في {BOT_NAME}\n\n"
                 f"تم اشتراكك بنجاح ✅\n"
                 f"سأرسل لك ذكراً {interval_label(sub['interval_minutes'])}، "
-                f"وأذكار الصباح على {MORNING_HOUR:02d}:00 وأذكار المساء على {EVENING_HOUR:02d}:00 بتوقيت الجزائر.\n\n"
+                f"وأذكار الصباح على {MORNING_HOUR:02d}:00 وأذكار المساء على {EVENING_HOUR:02d}:00 "
+                f"وأذكار النوم على {SLEEP_HOUR:02d}:00 بتوقيت الجزائر.\n\n"
                 "غيّر التوقيت من ⚙️ الإعدادات، وأوقف في أي وقت بـ /stop.")
 
     def settings_text(self, sub):
@@ -18623,16 +18926,29 @@ class Bot:
         return (f"⚙️ الإعدادات\n\nالحالة: {state}\n"
                 f"تكرار الأذكار: {interval_label(sub['interval_minutes'])}\n"
                 f"🌅 أذكار الصباح: {MORNING_HOUR:02d}:00\n"
-                f"🌇 أذكار المساء: {EVENING_HOUR:02d}:00 (توقيت الجزائر)\n\nاختر التكرار:")
+                f"🌇 أذكار المساء: {EVENING_HOUR:02d}:00\n"
+                f"🌙 أذكار النوم: {SLEEP_HOUR:02d}:00 "
+                f"({'✅ مفعلة' if sub.get('sleep_enabled', 1) else '⏸ موقوفة'}) "
+                f"(توقيت الجزائر)\n\nاختر التكرار:")
+
+    def send_collection(self, chat_id, key):
+        title, _, items = CATEGORIES[key]
+        for chunk in collection_chunks(title, items):
+            self.tg.send(chat_id, chunk)
 
     def send_dhikr(self, chat_id, index=None, fmt="text", keyboard=None):
-        """Send one general dhikr in fmt; fall back to text if asset missing/fails."""
-        if index is None:
-            index = random.randrange(len(GENERAL_ADHKAR))
-        item = GENERAL_ADHKAR[index]
+        """Send one dhikr from the expanded periodic pool in fmt.
+
+        index (when given) refers to GENERAL_ADHKAR (asset-backed).
+        Media formats fall back to text when the drawn entry has no
+        generated asset or the media send fails."""
+        if index is not None:
+            item, asset_index = GENERAL_ADHKAR[index], index
+        else:
+            item, asset_index = random.choice(PERIODIC_POOL)
         caption = format_dhikr(item)
-        if fmt in ("voice", "card", "sticker"):
-            path = asset_path(fmt, index)
+        if fmt in ("voice", "card", "sticker") and asset_index is not None:
+            path = asset_path(fmt, asset_index)
             if path:
                 sender = {"voice": self.tg.send_voice, "card": self.tg.send_photo,
                           "sticker": self.tg.send_sticker}[fmt]
@@ -18649,47 +18965,106 @@ class Bot:
         return self.send_dhikr(chat_id, fmt=next_format(counter), keyboard=keyboard)
 
     def handle_message(self, msg):
-        chat_id = msg["chat"]["id"]
+        chat = msg.get("chat", {})
+        chat_id, chat_type = chat.get("id"), chat.get("type", "private")
         user = msg.get("from", {})
+        sender_chat_id = (msg.get("sender_chat") or {}).get("id")
         text = (msg.get("text") or "").strip()
-        cmd = text.split("@")[0].split()[0] if text else ""
+        cmd = ""
+        if text.startswith("/"):
+            token = text.split()[0]
+            cmd, _, mentioned = token.partition("@")
+            if mentioned and self.bot_username and \
+                    mentioned.lower() != self.bot_username.lower():
+                return  # command addressed to another bot in the group
+        in_group = chat_type in GROUP_CHAT_TYPES
+
+        def admin():
+            return self.is_admin(chat_id, chat_type, user.get("id"), sender_chat_id)
+
         if cmd == "/start":
-            sub = self.store.subscribe(chat_id, user.get("id"), user.get("username", ""))
-            self.tg.send(chat_id, self.welcome_text(sub), main_keyboard(sub))
+            if in_group and not admin():
+                self.tg.send(chat_id, "🌿 النشر التلقائي يفعّله مشرفو المجموعة. "
+                                      "ابعث /dhikr لذكر الآن.")
+                return
+            sub = self.store.subscribe(chat_id, user.get("id"), user.get("username", ""),
+                                       chat_type=chat_type, title=chat.get("title", ""))
+            if in_group:
+                self.tg.send(chat_id, self.group_welcome_text(sub), settings_keyboard(sub))
+            else:
+                self.tg.send(chat_id, self.welcome_text(sub), main_keyboard(sub))
             self.send_rotating_dhikr(chat_id)
         elif cmd == "/dhikr":
             self.send_rotating_dhikr(chat_id, main_keyboard(self.store.get(chat_id)))
-        elif cmd == "/morning":
-            self.tg.send(chat_id, format_collection("🌅 أذكار الصباح", MORNING_ADHKAR))
-        elif cmd == "/evening":
-            self.tg.send(chat_id, format_collection("🌇 أذكار المساء", EVENING_ADHKAR))
+        elif cmd == "/categories":
+            self.tg.send(chat_id,
+                         f"📚 تصنيفات الأذكار — المجموع {TOTAL_ADHKAR} ذكراً\n"
+                         "اختر تصنيفاً:",
+                         categories_keyboard())
+        elif cmd in COMMAND_CATEGORIES:
+            self.send_collection(chat_id, COMMAND_CATEGORIES[cmd])
         elif cmd == "/settings":
+            if in_group and not admin():
+                self.tg.send(chat_id, "⚙️ الإعدادات للمشرفين فقط.")
+                return
             sub = self.store.get(chat_id)
             self.tg.send(chat_id, self.settings_text(sub), settings_keyboard(sub))
         elif cmd == "/stop":
+            if in_group and not admin():
+                self.tg.send(chat_id, "🚫 إلغاء الاشتراك للمشرفين فقط.")
+                return
             removed = self.store.unsubscribe(chat_id)
             self.tg.send(chat_id, "تم إلغاء الاشتراك. بارك الله فيك 🌿\nلإعادة الاشتراك ابعث /start"
                          if removed else "أنت غير مشترك أصلاً. للاشتراك ابعث /start")
         elif cmd == "/help":
+            cats = "\n".join(f"{cmd} {title} ({len(items)})"
+                              for title, cmd, items in CATEGORIES.values())
             self.tg.send(chat_id,
-                         "الأوامر:\n/start الاشتراك\n/dhikr ذكر عشوائي\n"
-                         "/morning أذكار الصباح\n/evening أذكار المساء\n"
-                         "/settings الإعدادات والتكرار\n/stop إلغاء الاشتراك")
-        else:
+                         f"الأوامر:\n/start الاشتراك\n/dhikr ذكر عشوائي\n"
+                         f"/categories تصنيفات الأذكار ({TOTAL_ADHKAR} ذكراً)\n"
+                         + cats +
+                         "\n/settings الإعدادات والتكرار (للمشرفين في المجموعات)"
+                         "\n/stop إلغاء الاشتراك (للمشرفين في المجموعات)")
+        elif not in_group:
             sub = self.store.get(chat_id)
             self.tg.send(chat_id, "🌿 ابعث /dhikr لذكر، أو /settings للإعدادات.",
                          main_keyboard(sub))
+        # non-command group messages: stay silent
 
     def handle_callback(self, query):
-        chat_id = query["message"]["chat"]["id"]
+        chat = query["message"]["chat"]
+        chat_id, chat_type = chat["id"], chat.get("type", "private")
         data = query.get("data", "")
+        admin_only = (data in ("settings", "pause", "resume", "stop", "sleep_toggle")
+                      or data.startswith("interval:"))
+        if admin_only and not self.is_admin(
+                chat_id, chat_type, (query.get("from") or {}).get("id")):
+            self.tg.call("answerCallbackQuery", callback_query_id=query["id"],
+                         text="للمشرفين فقط ⚙️", show_alert=True)
+            return
         self.tg.call("answerCallbackQuery", callback_query_id=query["id"])
         if data == "dhikr":
             self.send_rotating_dhikr(chat_id, main_keyboard(self.store.get(chat_id)))
-        elif data == "morning":
-            self.tg.send(chat_id, format_collection("🌅 أذكار الصباح", MORNING_ADHKAR))
-        elif data == "evening":
-            self.tg.send(chat_id, format_collection("🌇 أذكار المساء", EVENING_ADHKAR))
+        elif data == "categories":
+            self.tg.send(chat_id,
+                         f"📚 تصنيفات الأذكار — المجموع {TOTAL_ADHKAR} ذكراً\n"
+                         "اختر تصنيفاً:",
+                         categories_keyboard())
+        elif data.startswith("cat:") and data[4:] in CATEGORIES:
+            self.send_collection(chat_id, data[4:])
+        elif data in CATEGORIES:
+            self.send_collection(chat_id, data)
+        elif data == "sleep_toggle":
+            if not self.store.get(chat_id):
+                self.store.subscribe(chat_id, chat_type=chat_type,
+                                     title=chat.get("title", ""))
+            current = self.store.get(chat_id)
+            sub = self.store.set_sleep_enabled(
+                chat_id, not current.get("sleep_enabled", 1))
+            self.tg.send(chat_id,
+                         f"🌙 أذكار النوم على {SLEEP_HOUR:02d}:00: "
+                         + ("✅ مفعلة" if sub.get("sleep_enabled") else "⏸ موقوفة"),
+                         settings_keyboard(sub))
         elif data == "settings" or data == "home":
             sub = self.store.get(chat_id)
             if data == "settings":
@@ -18700,13 +19075,15 @@ class Bot:
             minutes = int(data.split(":")[1])
             if minutes in INTERVAL_CHOICES:
                 if not self.store.get(chat_id):
-                    self.store.subscribe(chat_id)
+                    self.store.subscribe(chat_id, chat_type=chat_type,
+                                         title=chat.get("title", ""))
                 sub = self.store.set_interval(chat_id, minutes)
                 self.tg.send(chat_id, f"✅ سيصلك ذكر {interval_label(minutes)}.",
                              settings_keyboard(sub))
         elif data in ("pause", "resume"):
             if not self.store.get(chat_id):
-                self.store.subscribe(chat_id)
+                self.store.subscribe(chat_id, chat_type=chat_type,
+                                     title=chat.get("title", ""))
             sub = self.store.set_paused(chat_id, data == "pause")
             self.tg.send(chat_id,
                          "⏸ تم الإيقاف المؤقت. اضغط استئناف متى شئت." if data == "pause"
@@ -18717,18 +19094,20 @@ class Bot:
             self.tg.send(chat_id, "تم إلغاء الاشتراك. بارك الله فيك 🌿\nلإعادة الاشتراك ابعث /start")
 
     def scheduler_tick(self, now=None, now_dt=None):
-        """Send due periodic adhkar + morning/evening collections. Returns count sent."""
+        """Send due periodic adhkar + morning/evening/sleep collections."""
         now = time.time() if now is None else now
         now_dt = now_dt or datetime.fromtimestamp(now, TZ)
         sent = 0
         kind = scheduled_kind(now_dt)
         if kind:
             day = now_dt.strftime("%Y-%m-%d")
-            title, items = (("🌅 أذكار الصباح", MORNING_ADHKAR) if kind == "morning"
-                            else ("🌇 أذكار المساء", EVENING_ADHKAR))
+            title, items = COLLECTIONS[kind]
             for sub in self.store.all_active():
+                if kind == "sleep" and not sub.get("sleep_enabled", 1):
+                    continue
                 if not self.store.already_sent_today(sub["chat_id"], kind, day):
-                    self.tg.send(sub["chat_id"], format_collection(title, items))
+                    for chunk in collection_chunks(title, items):
+                        self.tg.send(sub["chat_id"], chunk)
                     self.store.log_sent(sub["chat_id"], kind, day)
                     sent += 1
         for sub in self.store.due_subscribers(now):
@@ -18747,11 +19126,14 @@ class Bot:
 
     def run(self):
         threading.Thread(target=self.scheduler_loop, daemon=True).start()
+        if not self.bot_username:
+            me = self.tg.call("getMe")
+            self.bot_username = ((me or {}).get("result") or {}).get("username")
         offset = 0
         print(f"{BOT_NAME} running, interval={DEFAULT_INTERVAL}min", flush=True)
         while True:
             resp = self.tg.call("getUpdates", offset=offset, timeout=30,
-                                allowed_updates=["message", "callback_query"])
+                                allowed_updates=["message", "callback_query", "my_chat_member"])
             if not resp.get("ok"):
                 time.sleep(5)
                 continue
@@ -18762,6 +19144,8 @@ class Bot:
                         self.handle_message(update["message"])
                     elif "callback_query" in update:
                         self.handle_callback(update["callback_query"])
+                    elif "my_chat_member" in update:
+                        self.handle_my_chat_member(update["my_chat_member"])
                 except Exception as e:
                     print("update error:", type(e).__name__, flush=True)
 
