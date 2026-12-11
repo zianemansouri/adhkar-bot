@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: adhkar
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_NAME
+        value: أذكار | Adhkar
+      - key: ADHKAR_INTERVAL_MINUTES
+        value: "60"
+      - key: ADHKAR_TZ
+        value: Africa/Algiers
+      - key: DB_PATH
+        value: adhkar.db
