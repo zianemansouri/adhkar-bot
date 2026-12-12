@@ -302,6 +302,19 @@ def quick_replies():
     return items[:13]
 
 
+def page_graph_path(suffix):
+    """Graph path scoped to the Page, e.g. {PAGE_ID}/messages.
+
+    Using me/... resolves to whoever owns the token. If PAGE_ACCESS_TOKEN
+    is mistakenly a *user* token, me/messages targets the user and fails /
+    misroutes; {PAGE_ID}/messages targets the Page explicitly. This still
+    requires a real Page access token — a user token will be rejected by
+    Graph for Send API / messenger_profile even with the Page-scoped path.
+    Falls back to me/... only when PAGE_ID is not configured.
+    """
+    return f"{PAGE_ID}/{suffix}" if PAGE_ID else f"me/{suffix}"
+
+
 def send_message(psid, text, with_quick=True, sender=None):
     msg = {"text": text[:2000]}
     if with_quick:
@@ -313,7 +326,10 @@ def send_message(psid, text, with_quick=True, sender=None):
     if not PAGE_ACCESS_TOKEN:
         print("no PAGE_ACCESS_TOKEN; skip send", flush=True)
         return None
-    return graph_post("me/messages", payload)
+    if not PAGE_ID:
+        print("[FB] PAGE_ID not set; falling back to me/messages "
+              "(set PAGE_ID and use a Page access token)", flush=True)
+    return graph_post(page_graph_path("messages"), payload)
 
 
 def send_collection(psid, key, sender=None):
@@ -420,7 +436,10 @@ def setup_messenger_profile(sender=None):
     }
     if sender:
         return sender(payload)
-    return graph_post("me/messenger_profile", payload)
+    if not PAGE_ID:
+        print("[FB] PAGE_ID not set; falling back to me/messenger_profile "
+              "(set PAGE_ID and use a Page access token)", flush=True)
+    return graph_post(page_graph_path("messenger_profile"), payload)
 
 
 # ---------------- Page auto-poster ----------------
