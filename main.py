@@ -55,15 +55,21 @@ PRIVACY_HTML = _page(
 <li>معرّفك داخل الصفحة (PSID) الذي ترسله Meta مع كل رسالة، حتى نعرف لمن نرد.</li>
 <li>نص الرسالة أو الزر الذي ضغطته (مثل كلمة «ذكر» أو اختيار تصنيف)،
 حتى نختار الرد المناسب.</li>
+<li>إذا فعّلت «ضبط الإرسال» بنفسك: إعداد الإرسال التلقائي الذي اخترته
+ووقت آخر تفاعل وآخر إرسال، حتى نرسل لك في الوقت الذي طلبته فقط.</li>
 </ul>
 <h2>كيف نستعملها؟</h2>
-<p>فقط للرد عليك بالذكر أو التصنيف الذي طلبته داخل محادثة Messenger.
+<p>فقط للرد عليك بالذكر أو التصنيف الذي طلبته داخل محادثة Messenger،
+ولإرسال الأذكار تلقائياً في الأوقات التي اخترتها بنفسك من «ضبط الإرسال»
+(وذلك فقط خلال 24 ساعة من آخر رسالة منك، حسب سياسة Messenger).
 لا نبيع بياناتك، ولا نستعملها للإعلانات أو بناء ملفات تعريف،
 ولا نشاركها مع أي طرف ثالث للتسويق.</p>
 <h2>الحفظ</h2>
-<p>البوت لا يحفظ رسائلك ولا معرّفك في قاعدة بيانات خاصة به؛ تتم معالجتها
-لحظياً لإرسال الرد. قد تحتفظ شركة الاستضافة بسجلات تقنية عامة للخادم
-(مثل وقت الطلب) لأغراض التشغيل والأمان، وتُحذف دورياً.</p>
+<p>لا يحفظ البوت نص رسائلك. يحفظ فقط معرّفك داخل الصفحة (PSID) مع
+إعداد الإرسال الذي اخترته ووقت آخر تفاعل/إرسال، في قاعدة بيانات
+الخادم، حتى يعمل الإرسال التلقائي الذي طلبته. يمكنك إيقافه في أي وقت
+من زر «إيقاف الإرسال». قد تحتفظ شركة الاستضافة بسجلات تقنية عامة
+للخادم لأغراض التشغيل والأمان، وتُحذف دورياً.</p>
 <h2>حقوقك والحذف</h2>
 <p>يمكنك طلب حذف أي بيانات تخصك أو الاستفسار عنها بمراسلتنا على
 <a href="mailto:{CONTACT_EMAIL}">{CONTACT_EMAIL}</a>،
@@ -81,15 +87,22 @@ and supplications from the Qur'an and Sunnah, and posts adhkar on the Page.</p>
 where to send the reply.</li>
 <li>The text of your message or the button you tapped (for example the
 word "ذكر" / dhikr, or a category choice), so we can choose the right reply.</li>
+<li>If you enable "ضبط الإرسال" (auto-send settings) yourself: the
+schedule you chose and the times of your last interaction and last
+auto-send, so we send only at the times you requested.</li>
 </ul>
 <h2>How do we use it?</h2>
 <p>Only to reply to you inside Messenger with the dhikr or category you
-requested. We do not sell your data, do not use it for advertising or
+requested, and to auto-send adhkar at the times you chose yourself in
+the settings (only within 24 hours of your last message, per Messenger
+policy). We do not sell your data, do not use it for advertising or
 profiling, and do not share it with third parties for marketing.</p>
 <h2>Retention</h2>
-<p>The bot does not store your messages or your PSID in its own database;
-they are processed in the moment to send the reply. The hosting provider
-may keep general technical server logs (such as request time) for
+<p>The bot does not store the text of your messages. It stores only
+your PSID together with the auto-send schedule you chose and your last
+interaction/send times, in the server database, so the auto-send you
+requested can work. You can stop it at any time with the pause button.
+The hosting provider may keep general technical server logs for
 operation and security, deleted periodically.</p>
 <h2>Your rights and deletion</h2>
 <p>You can request deletion of any data about you, or ask about it, by
@@ -148,9 +161,9 @@ not liable for any harm resulting from service interruption.</p>
 DATA_DELETION_HTML = _page(
     "تعليمات حذف البيانات", "Data Deletion Instructions",
     f"""<h2>كيف تطلب حذف بياناتك؟</h2>
-<p>بوت «أذكار Adhkar» لا يحفظ رسائلك ولا معرّفك (PSID) في قاعدة بيانات
-خاصة به، لكن يمكنك مع ذلك طلب تأكيد الحذف أو حذف أي بيانات قد تكون
-مرتبطة بك باتباع الخطوات التالية:</p>
+<p>يحفظ بوت «أذكار Adhkar» فقط معرّفك داخل الصفحة (PSID) وإعداد
+الإرسال التلقائي الذي اخترته وأوقات آخر تفاعل/إرسال، ولا يحفظ نص
+رسائلك. لطلب حذف هذه البيانات اتبع الخطوات التالية:</p>
 <ol>
 <li>أرسل بريداً إلى <a href="mailto:{CONTACT_EMAIL}">{CONTACT_EMAIL}</a>
 بعنوان «طلب حذف بيانات أذكار».</li>
@@ -161,10 +174,10 @@ DATA_DELETION_HTML = _page(
 <p>يمكنك حذف محادثة Messenger مع الصفحة أو حظر الصفحة في أي وقت،
 وعندها لن يصلك أي رد من البوت.</p>""",
     f"""<h2>How to request deletion of your data</h2>
-<p>The "Adhkar" bot does not store your messages or your Page-scoped ID
-(PSID) in its own database. You can still request confirmation of
-deletion, or deletion of any data that may be associated with you, by
-following these steps:</p>
+<p>The "Adhkar" bot stores only your Page-scoped ID (PSID), the
+auto-send schedule you chose, and your last interaction/send times; it
+does not store the text of your messages. To request deletion of this
+data, follow these steps:</p>
 <ol>
 <li>Email <a href="mailto:{CONTACT_EMAIL}">{CONTACT_EMAIL}</a>
 with the subject "Adhkar data deletion request".</li>
@@ -220,6 +233,12 @@ def main():
             print(f"extracted {extracted} embedded asset(s)", flush=True)
     except Exception as e:
         print("asset extraction failed:", type(e).__name__, flush=True)
+    if fb_app.PAGE_ACCESS_TOKEN:
+        threading.Thread(
+            target=fb_app.MessengerScheduler().run_forever,
+            daemon=True).start()
+        print("messenger auto-send scheduler on "
+              "(opt-in, 24h window only)", flush=True)
     if fb_app.AUTO_POST and fb_app.PAGE_ID and fb_app.PAGE_ACCESS_TOKEN:
         threading.Thread(target=fb_app.PagePoster().run_forever,
                          daemon=True).start()
