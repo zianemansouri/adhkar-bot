@@ -18613,11 +18613,20 @@ class Store:
             self.db.execute("""CREATE TABLE IF NOT EXISTS sent_log(
                 chat_id INTEGER, kind TEXT, day TEXT,
                 PRIMARY KEY(chat_id, kind, day))""")
+            # Chats that explicitly /stop-ed: auto re-registration on group
+            # activity must not resurrect them (only /start or re-adding
+            # the bot does). Needed because the DB is ephemeral on Render
+            # free: every redeploy wipes subscribers, and groups only
+            # re-register on my_chat_member (bot added) unless we also
+            # re-register on any later group interaction.
+            self.db.execute("""CREATE TABLE IF NOT EXISTS stopped_chats(
+                chat_id INTEGER PRIMARY KEY, stopped_at REAL)""")
 
     def subscribe(self, chat_id, user_id=None, username="", now=None,
                   chat_type="private", title=""):
         now = time.time() if now is None else now
         with self.lock, self.db:
+            self.db.execute("DELETE FROM stopped_chats WHERE chat_id=?", (chat_id,))
             self.db.execute(
                 """INSERT INTO subscribers(chat_id,user_id,username,interval_minutes,paused,next_due,created_at,chat_type,title)
                    VALUES(?,?,?,?,0,?,?,?,?)
@@ -18634,6 +18643,7 @@ class Store:
         if present only refresh chat_type/title, keeping settings/paused."""
         now = time.time() if now is None else now
         with self.lock, self.db:
+            self.db.execute("DELETE FROM stopped_chats WHERE chat_id=?", (chat_id,))
             self.db.execute(
                 """INSERT INTO subscribers(chat_id,user_id,username,interval_minutes,paused,next_due,created_at,chat_type,title)
                    VALUES(?,?,?,?,0,?,?,?,?)
@@ -18643,10 +18653,31 @@ class Store:
                  now + DEFAULT_INTERVAL * 60, now, chat_type, title))
         return self.get(chat_id)
 
-    def unsubscribe(self, chat_id):
+    def unsubscribe(self, chat_id, tombstone=False):
         with self.lock, self.db:
             cur = self.db.execute("DELETE FROM subscribers WHERE chat_id=?", (chat_id,))
+            if tombstone:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO stopped_chats VALUES(?,?)",
+                    (chat_id, time.time()))
         return cur.rowcount > 0
+
+    def is_stopped(self, chat_id):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT 1 FROM stopped_chats WHERE chat_id=?", (chat_id,)).fetchone()
+        return row is not None
+
+    def count(self):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM subscribers").fetchone()[0]
+
+    def defer(self, chat_id, seconds=300, now=None):
+        """Push next_due out after a failed send (retry later, no 20s loop)."""
+        now = time.time() if now is None else now
+        with self.lock, self.db:
+            self.db.execute("UPDATE subscribers SET next_due=? WHERE chat_id=?",
+                            (now + seconds, chat_id))
 
     def get(self, chat_id):
         with self.lock:
@@ -18957,12 +18988,31 @@ class Bot:
                     if fmt == "sticker":
                         self.tg.send(chat_id, caption, keyboard)
                     return fmt
-        self.tg.send(chat_id, caption, keyboard)
-        return "text"
+        resp = self.tg.send(chat_id, caption, keyboard)
+        return "text" if resp and resp.get("ok") else None
 
     def send_rotating_dhikr(self, chat_id, keyboard=None):
         counter = self.store.bump_format_counter(chat_id)
         return self.send_dhikr(chat_id, fmt=next_format(counter), keyboard=keyboard)
+
+    def ensure_group_registered(self, chat_id, chat_type, title="",
+                                user_id=None, username=""):
+        """Re-register a group lost to an ephemeral-DB redeploy.
+
+        Render free wipes the local SQLite DB on every deploy/spin-down,
+        and Telegram only fires my_chat_member when the bot is added, so
+        a group registered before a deploy silently stops receiving
+        periodic adhkar. Any later group interaction re-registers it
+        (default interval, due in one interval) unless it /stop-ed."""
+        if chat_type not in GROUP_CHAT_TYPES:
+            return None
+        if self.store.get(chat_id) is not None or self.store.is_stopped(chat_id):
+            return None
+        sub = self.store.ensure_subscriber(
+            chat_id, user_id, username, chat_type=chat_type, title=title)
+        print(f"[tg] re-registered group chat_id={chat_id} "
+              f"interval={sub['interval_minutes']}min", flush=True)
+        return sub
 
     def handle_message(self, msg):
         chat = msg.get("chat", {})
@@ -18978,6 +19028,10 @@ class Bot:
                     mentioned.lower() != self.bot_username.lower():
                 return  # command addressed to another bot in the group
         in_group = chat_type in GROUP_CHAT_TYPES
+        if in_group and cmd != "/stop":
+            self.ensure_group_registered(
+                chat_id, chat_type, chat.get("title", ""),
+                user.get("id"), user.get("username", ""))
 
         def admin():
             return self.is_admin(chat_id, chat_type, user.get("id"), sender_chat_id)
@@ -19013,7 +19067,7 @@ class Bot:
             if in_group and not admin():
                 self.tg.send(chat_id, "🚫 إلغاء الاشتراك للمشرفين فقط.")
                 return
-            removed = self.store.unsubscribe(chat_id)
+            removed = self.store.unsubscribe(chat_id, tombstone=True)
             self.tg.send(chat_id, "تم إلغاء الاشتراك. بارك الله فيك 🌿\nلإعادة الاشتراك ابعث /start"
                          if removed else "أنت غير مشترك أصلاً. للاشتراك ابعث /start")
         elif cmd == "/help":
@@ -19035,6 +19089,11 @@ class Bot:
         chat = query["message"]["chat"]
         chat_id, chat_type = chat["id"], chat.get("type", "private")
         data = query.get("data", "")
+        if data != "stop":
+            self.ensure_group_registered(
+                chat_id, chat_type, chat.get("title", ""),
+                (query.get("from") or {}).get("id"),
+                (query.get("from") or {}).get("username", ""))
         admin_only = (data in ("settings", "pause", "resume", "stop", "sleep_toggle")
                       or data.startswith("interval:"))
         if admin_only and not self.is_admin(
@@ -19090,7 +19149,7 @@ class Bot:
                          else f"▶️ تم الاستئناف. ذكر {interval_label(sub['interval_minutes'])}.",
                          main_keyboard(sub))
         elif data == "stop":
-            self.store.unsubscribe(chat_id)
+            self.store.unsubscribe(chat_id, tombstone=True)
             self.tg.send(chat_id, "تم إلغاء الاشتراك. بارك الله فيك 🌿\nلإعادة الاشتراك ابعث /start")
 
     def scheduler_tick(self, now=None, now_dt=None):
@@ -19106,14 +19165,25 @@ class Bot:
                 if kind == "sleep" and not sub.get("sleep_enabled", 1):
                     continue
                 if not self.store.already_sent_today(sub["chat_id"], kind, day):
-                    for chunk in collection_chunks(title, items):
-                        self.tg.send(sub["chat_id"], chunk)
-                    self.store.log_sent(sub["chat_id"], kind, day)
-                    sent += 1
+                    ok = all((self.tg.send(sub["chat_id"], chunk) or {}).get("ok")
+                             for chunk in collection_chunks(title, items))
+                    if ok:
+                        self.store.log_sent(sub["chat_id"], kind, day)
+                        sent += 1
+                    else:
+                        print(f"[tg] {kind} send failed chat_id={sub['chat_id']}",
+                              flush=True)
         for sub in self.store.due_subscribers(now):
-            self.send_rotating_dhikr(sub["chat_id"])
-            self.store.mark_sent(sub["chat_id"], now)
-            sent += 1
+            if self.send_rotating_dhikr(sub["chat_id"]):
+                self.store.mark_sent(sub["chat_id"], now)
+                sent += 1
+            else:
+                print(f"[tg] periodic send failed chat_id={sub['chat_id']}, "
+                      "retry in 5min", flush=True)
+                self.store.defer(sub["chat_id"], 300, now)
+        if sent:
+            print(f"[tg] scheduler sent={sent} subscribers={self.store.count()}",
+                  flush=True)
         return sent
 
     def scheduler_loop(self):
@@ -19130,7 +19200,8 @@ class Bot:
             me = self.tg.call("getMe")
             self.bot_username = ((me or {}).get("result") or {}).get("username")
         offset = 0
-        print(f"{BOT_NAME} running, interval={DEFAULT_INTERVAL}min", flush=True)
+        print(f"{BOT_NAME} running, interval={DEFAULT_INTERVAL}min "
+              f"subscribers={self.store.count()}", flush=True)
         while True:
             resp = self.tg.call("getUpdates", offset=offset, timeout=30,
                                 allowed_updates=["message", "callback_query", "my_chat_member"])
