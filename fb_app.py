@@ -11,7 +11,9 @@
    Posted slots persist in SQLite so a restart/redeploy in the same
    2-hour slot does not repost.
 
-Env: PAGE_ACCESS_TOKEN, VERIFY_TOKEN, APP_SECRET, PAGE_ID,
+Env: PAGE_ACCESS_TOKEN (never-expiring *system-user* token; the real
+     Page token is derived from it at runtime, see get_page_token),
+     VERIFY_TOKEN, APP_SECRET, PAGE_ID,
      PORT, GRAPH_VERSION, AUTO_POST=1,
      ADHKAR_TZ, CARD_IMAGE_URL (optional public image URL for card posts),
      DB_PATH (shared SQLite file with the Telegram bot)
@@ -7452,9 +7454,118 @@ def interval_label(minutes):
 
 # ---------------- Messenger helpers ----------------
 
-def graph_post(path, payload, token=None):
-    token = token if token is not None else PAGE_ACCESS_TOKEN
-    url = f"{GRAPH}/{path}?access_token={urllib.parse.quote(token)}"
+# ---- Page token derivation -------------------------------------------
+# PAGE_ACCESS_TOKEN in the env is a never-expiring *system-user* token
+# (Business Manager), NOT a Page token: Graph rejects it for Send API /
+# messenger_profile / feed / photos ("page id in the request did not
+# match the page id in the token"). The system user has full control of
+# the Page, so the real Page token is derived at runtime with
+#   GET /{PAGE_ID}?fields=access_token   (system token as access_token)
+# cached in memory, and used for messages/profile/feed/photos. On an
+# OAuth / page-mismatch error the derived token is refreshed once and
+# the call retried once. If derivation fails, the env token is used
+# directly as a fallback (e.g. if it ever holds a real Page token).
+_page_token_cache = {"token": None}
+_page_token_lock = threading.Lock()
+
+
+def _derive_page_token():
+    """Derive the Page access token from the system-user env token.
+
+    Returns the derived token, or None on any failure (caller falls
+    back to using the env token directly). Never logs token values.
+    """
+    if not PAGE_ID or not PAGE_ACCESS_TOKEN:
+        return None
+    qs = urllib.parse.urlencode(
+        {"fields": "access_token", "access_token": PAGE_ACCESS_TOKEN})
+    req = urllib.request.Request(f"{GRAPH}/{PAGE_ID}?{qs}")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.load(r)
+    except Exception as e:
+        detail = ""
+        if isinstance(e, urllib.error.HTTPError):
+            try:
+                detail = e.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                pass
+        print("[FB token] page-token derivation failed:",
+              type(e).__name__, detail, flush=True)
+        return None
+    derived = ""
+    if isinstance(data, dict):
+        derived = (data.get("access_token") or "").strip()
+    if not derived:
+        print("[FB token] derivation returned no access_token; "
+              "using env token directly", flush=True)
+        return None
+    print("[FB token] derived Page token from system-user token",
+          flush=True)
+    return derived
+
+
+def get_page_token(force_refresh=False):
+    """Cached derived Page token; env token as direct fallback."""
+    if not PAGE_ID or not PAGE_ACCESS_TOKEN:
+        return PAGE_ACCESS_TOKEN
+    with _page_token_lock:
+        if _page_token_cache["token"] and not force_refresh:
+            return _page_token_cache["token"]
+        derived = _derive_page_token()
+        if derived:
+            _page_token_cache["token"] = derived
+            return derived
+        if force_refresh:
+            _page_token_cache["token"] = None
+        return PAGE_ACCESS_TOKEN
+
+
+def _is_token_error(detail):
+    """True for OAuth/session/page-mismatch Graph errors (refreshable)."""
+    if not detail:
+        return False
+    try:
+        err = json.loads(detail).get("error", {})
+        if err.get("code") == 190 or err.get("type") == "OAuthException":
+            return True
+        msg = str(err.get("message", "")).lower()
+    except Exception:
+        msg = detail.lower()
+    return ("oauth" in msg or "access token" in msg
+            or "session has expired" in msg
+            or ("page" in msg and ("does not match" in msg
+                                   or "not match" in msg
+                                   or "mismatch" in msg)))
+
+
+def _call_with_page_token(token, fn):
+    """Run fn(effective_token) with the derived Page token.
+
+    token=None or token == env PAGE_ACCESS_TOKEN (the system-user
+    token) resolves to the derived Page token, with one forced
+    refresh + one retry on an OAuth/page-mismatch error. Any other
+    explicit token is used as-is (tests / manual override).
+    """
+    if token is not None and token != PAGE_ACCESS_TOKEN:
+        return fn(token)
+    effective = get_page_token()
+    try:
+        return fn(effective)
+    except urllib.error.HTTPError as e:
+        if not _is_token_error(getattr(e, "detail", "")):
+            raise
+        refreshed = get_page_token(force_refresh=True)
+        if not refreshed or refreshed == effective:
+            raise
+        print("[FB token] token error; retrying once with refreshed "
+              "Page token", flush=True)
+        return fn(refreshed)
+
+
+def _graph_post_once(path, payload, token):
+    url = f"{GRAPH}/{path}?" + urllib.parse.urlencode(
+        {"access_token": token})
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"})
@@ -7464,9 +7575,16 @@ def graph_post(path, payload, token=None):
             print(f"[FB graph] POST {path} -> {r.status} ok", flush=True)
             return result
     except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:500]
-        print(f"[FB graph] POST {path} -> HTTP {e.code} {detail}", flush=True)
+        e.detail = e.read().decode("utf-8", "replace")[:500]
+        print(f"[FB graph] POST {path} -> HTTP {e.code} {e.detail}",
+              flush=True)
         raise
+
+
+def graph_post(path, payload, token=None):
+    """Graph POST using the derived Page token (see get_page_token)."""
+    return _call_with_page_token(
+        token, lambda t: _graph_post_once(path, payload, t))
 
 
 def build_multipart(fields, file_field, filename, file_bytes,
@@ -7487,11 +7605,10 @@ def build_multipart(fields, file_field, filename, file_bytes,
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
-def graph_post_photo(path, caption, image_bytes, token=None,
-                     filename="dhikr-card.jpg"):
-    """POST /{PAGE_ID}/photos with raw image bytes (source) + caption."""
-    token = token if token is not None else PAGE_ACCESS_TOKEN
-    url = f"{GRAPH}/{path}?access_token={urllib.parse.quote(token)}"
+def _graph_post_photo_once(path, caption, image_bytes, token,
+                           filename="dhikr-card.jpg"):
+    url = f"{GRAPH}/{path}?" + urllib.parse.urlencode(
+        {"access_token": token})
     body, content_type = build_multipart(
         {"caption": caption}, "source", filename, image_bytes)
     req = urllib.request.Request(url, data=body,
@@ -7503,10 +7620,19 @@ def graph_post_photo(path, caption, image_bytes, token=None,
                   flush=True)
             return result
     except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:500]
-        print(f"[FB graph] POST {path} (photo) -> HTTP {e.code} {detail}",
-              flush=True)
+        e.detail = e.read().decode("utf-8", "replace")[:500]
+        print(f"[FB graph] POST {path} (photo) -> HTTP {e.code} "
+              f"{e.detail}", flush=True)
         raise
+
+
+def graph_post_photo(path, caption, image_bytes, token=None,
+                     filename="dhikr-card.jpg"):
+    """POST /{PAGE_ID}/photos (source bytes + caption), derived token."""
+    return _call_with_page_token(
+        token,
+        lambda t: _graph_post_photo_once(path, caption, image_bytes, t,
+                                         filename=filename))
 
 
 def quick_replies():
@@ -7525,11 +7651,10 @@ def quick_replies():
 def page_graph_path(suffix):
     """Graph path scoped to the Page, e.g. {PAGE_ID}/messages.
 
-    Using me/... resolves to whoever owns the token. If PAGE_ACCESS_TOKEN
-    is mistakenly a *user* token, me/messages targets the user and fails /
-    misroutes; {PAGE_ID}/messages targets the Page explicitly. This still
-    requires a real Page access token — a user token will be rejected by
-    Graph for Send API / messenger_profile even with the Page-scoped path.
+    Using me/... resolves to whoever owns the token (the system user),
+    so {PAGE_ID}/messages targets the Page explicitly. The env
+    PAGE_ACCESS_TOKEN is a system-user token; graph_post derives the
+    real Page token from it (get_page_token) before calling.
     Falls back to me/... only when PAGE_ID is not configured.
     """
     return f"{PAGE_ID}/{suffix}" if PAGE_ID else f"me/{suffix}"
@@ -7925,7 +8050,9 @@ class PagePoster:
 
     def __init__(self, page_id=None, token=None, poster=None, db_path=None):
         self.page_id = page_id if page_id is not None else PAGE_ID
-        self.token = token if token is not None else PAGE_ACCESS_TOKEN
+        # None -> derived Page token via graph_post/graph_post_photo;
+        # an explicit token is passed through (== env token also derives).
+        self.token = token
         self.poster = poster  # injectable for tests: fn(path, payload)
         self.db_path = db_path if db_path is not None else DB_PATH
         self.sent_log = set()
