@@ -8171,6 +8171,9 @@ class PagePoster:
         slot_number = (now_dt.toordinal() * len(rotating_hours)
                        + rotating_hours.index(now_dt.hour))
         kind, text = rotating_content.pick_content(slot_number)
+        if kind == "dhikr" and text:
+            self.post_text(text)
+            return ["dhikr"]
         if kind == "dhikr":
             index = (slot_number // 4) % len(CARD_IMAGES_B64)
             self.post_photo(format_dhikr(GENERAL_ADHKAR[index]),
