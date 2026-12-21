@@ -4,12 +4,12 @@
    GET  /webhook  -> Meta verification (hub.mode/hub.verify_token/hub.challenge)
    POST /webhook  -> events; X-Hub-Signature-256 checked with APP_SECRET
    Replies with adhkar, quick-reply categories, Get Started + persistent menu.
-2) Page auto-poster: every 2 hours on even-hour slots (Africa/Algiers),
+2) Page auto-poster: every hour on the hour (Africa/Algiers),
    alternating a text dhikr post and an image-card post with dhikr
    caption; the 06:00 / 18:00 / 22:00 slots post the morning / evening /
    sleep collections instead of the rotating dhikr (no duplicate slot).
    Posted slots persist in SQLite so a restart/redeploy in the same
-   2-hour slot does not repost.
+   hourly slot does not repost.
 
 Env: PAGE_ACCESS_TOKEN (never-expiring *system-user* token; the real
      Page token is derived from it at runtime, see get_page_token),
@@ -8076,7 +8076,7 @@ def setup_messenger_profile(sender=None):
 # ---------------- Page auto-poster ----------------
 
 class PagePoster:
-    """Posts to the Page every 2 hours (even-hour slots, Africa/Algiers).
+    """Posts to the Page every hour (hourly slots, Africa/Algiers).
 
     Alternates text dhikr <-> image card with dhikr caption by slot
     parity (deterministic across restarts). The 06:00/18:00/22:00 slots
@@ -8154,10 +8154,10 @@ class PagePoster:
             return True
 
     def tick(self, now_dt=None):
-        """One post per even-hour slot; returns actions taken."""
+        """One post per hourly slot; returns actions taken."""
         now_dt = now_dt or datetime.now(TZ)
-        if now_dt.hour % 2:
-            return []
+        # Legacy "2h" key prefix kept so an even-hour slot already
+        # posted before this change is not reposted after deploy.
         slot = f"{now_dt:%Y-%m-%d}:2h{now_dt.hour:02d}"
         if not self._claim_slot(slot):
             return []
@@ -8167,7 +8167,7 @@ class PagePoster:
             return [key]
         # Rotating-slot index (special collection slots excluded):
         # hadith -> dhikr card image -> ayah -> ayah+tafsir, repeat.
-        rotating_hours = [h for h in range(0, 24, 2) if h not in self.SPECIAL]
+        rotating_hours = [h for h in range(24) if h not in self.SPECIAL]
         slot_number = (now_dt.toordinal() * len(rotating_hours)
                        + rotating_hours.index(now_dt.hour))
         kind, text = rotating_content.pick_content(slot_number)
