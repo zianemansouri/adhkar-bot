@@ -48,6 +48,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
+import content as rotating_content
+
 PAGE_ACCESS_TOKEN = os.environ.get("PAGE_ACCESS_TOKEN", "").strip()
 VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "").strip()
 APP_SECRET = os.environ.get("APP_SECRET", "").strip()
@@ -7713,7 +7715,14 @@ class SettingsStore:
                 last_interaction REAL NOT NULL DEFAULT 0,
                 last_sent REAL NOT NULL DEFAULT 0,
                 last_slot TEXT NOT NULL DEFAULT '',
-                updated_at REAL NOT NULL DEFAULT 0)""")
+                updated_at REAL NOT NULL DEFAULT 0,
+                content_counter INTEGER NOT NULL DEFAULT 0)""")
+            cols = [r[1] for r in self.db.execute(
+                "PRAGMA table_info(fb_settings)")]
+            if "content_counter" not in cols:
+                self.db.execute(
+                    "ALTER TABLE fb_settings ADD COLUMN "
+                    "content_counter INTEGER NOT NULL DEFAULT 0")
 
     def get(self, psid):
         with self.lock:
@@ -7775,6 +7784,21 @@ class SettingsStore:
             self.db.execute(
                 "UPDATE fb_settings SET last_sent=?, last_slot=? "
                 "WHERE psid=?", (now, slot, str(psid)))
+
+    def bump_content_counter(self, psid):
+        """Return current rotation counter for psid, then increment."""
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO fb_settings(psid) VALUES(?)",
+                (str(psid),))
+            row = self.db.execute(
+                "SELECT content_counter FROM fb_settings WHERE psid=?",
+                (str(psid),)).fetchone()
+            counter = row[0] if row else 0
+            self.db.execute(
+                "UPDATE fb_settings SET content_counter=content_counter+1 "
+                "WHERE psid=?", (str(psid),))
+        return counter
 
     def active_users(self):
         with self.lock:
@@ -7865,7 +7889,7 @@ class MessengerScheduler:
     def __init__(self, store=None, sender=None, chooser=None):
         self.store = store  # lazy: settings_store() when None
         self.sender = sender  # injectable Graph sender for tests
-        self.chooser = chooser or (lambda: random.choice(PERIODIC_POOL)[0])
+        self.chooser = chooser  # None -> hadith/dhikr/ayah/tafsir rotation
 
     def _due(self, row, now_ts, now_dt):
         if now_ts - (row["last_interaction"] or 0) > WINDOW_24H:
@@ -7893,7 +7917,15 @@ class MessengerScheduler:
             if slot is None:
                 continue
             try:
-                send_message(row["psid"], format_dhikr(self.chooser()),
+                if self.chooser is not None:
+                    text = format_dhikr(self.chooser())
+                else:
+                    counter = store.bump_content_counter(row["psid"])
+                    _kind, text = rotating_content.pick_content(
+                        counter, seed=sum(str(row["psid"]).encode()) % 97)
+                    if text is None:
+                        text = format_dhikr(random.choice(PERIODIC_POOL)[0])
+                send_message(row["psid"], text,
                              sender=self.sender,
                              quick=settings_quick_replies())
             except Exception as e:
@@ -7921,12 +7953,22 @@ WELCOME = ("🌙 أهلاً بك في بوت الأذكار\n\n"
            f"في البوت {TOTAL_ADHKAR} ذكراً في {len(CATEGORIES)} تصنيفاً.")
 
 
+def rotating_text(psid, store=None):
+    """Next hadith/dhikr/ayah/ayah+tafsir message for this user."""
+    store = store or settings_store()
+    counter = store.bump_content_counter(psid)
+    _kind, text = rotating_content.pick_content(
+        counter, seed=sum(str(psid).encode()) % 97)
+    if text is None:
+        text = format_dhikr(random.choice(PERIODIC_POOL)[0])
+    return text
+
+
 def handle_payload(psid, payload, sender=None, store=None):
     if payload in ("GET_STARTED", "MENU_HOME"):
         send_message(psid, WELCOME, sender=sender)
     elif payload == "DHIKR_NOW" or payload == "MENU_DHIKR":
-        item = random.choice(PERIODIC_POOL)[0]
-        send_message(psid, format_dhikr(item), sender=sender)
+        send_message(psid, rotating_text(psid, store), sender=sender)
     elif payload == "CATEGORIES" or payload == "MENU_CATEGORIES":
         lines = ["📚 تصنيفات الأذكار:"]
         for title, _cmd, items in CATEGORIES.values():
@@ -7955,8 +7997,7 @@ def handle_text(psid, text, sender=None, store=None):
             send_collection(psid, key, sender=sender)
             return
     if any(w in t for w in ("ذكر", "اذكار", "أذكار")) or low in ("dhikr",):
-        item = random.choice(PERIODIC_POOL)[0]
-        send_message(psid, format_dhikr(item), sender=sender)
+        send_message(psid, rotating_text(psid, store), sender=sender)
     elif any(w in t for w in ("سلام", "مرحب", "اهلا", "أهلا", "start")):
         send_message(psid, WELCOME, sender=sender)
     else:
@@ -8124,20 +8165,20 @@ class PagePoster:
         if key:
             self.post_collection(key)
             return [key]
-        # Rotating-slot index (special collection slots excluded) so
-        # text/image strictly alternate, including across days.
+        # Rotating-slot index (special collection slots excluded):
+        # hadith -> dhikr card image -> ayah -> ayah+tafsir, repeat.
         rotating_hours = [h for h in range(0, 24, 2) if h not in self.SPECIAL]
         slot_number = (now_dt.toordinal() * len(rotating_hours)
                        + rotating_hours.index(now_dt.hour))
-        if slot_number % 2:
-            index = (slot_number // 2) % len(CARD_IMAGES_B64)
+        kind, text = rotating_content.pick_content(slot_number)
+        if kind == "dhikr":
+            index = (slot_number // 4) % len(CARD_IMAGES_B64)
             self.post_photo(format_dhikr(GENERAL_ADHKAR[index]),
                             card_image_bytes(index),
                             filename=f"dhikr_{index:02d}.jpg")
-            return ["image"]
-        item = PERIODIC_POOL[slot_number % len(PERIODIC_POOL)][0]
-        self.post_text(format_dhikr(item))
-        return ["text"]
+            return ["dhikr"]
+        self.post_text(text)
+        return [kind]
 
     def run_forever(self):
         while True:

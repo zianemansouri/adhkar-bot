@@ -36,6 +36,8 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from zoneinfo import ZoneInfo
 
+import content as rotating_content
+
 BOT_NAME = os.environ.get("BOT_NAME", "أذكار | Adhkar")
 DB_PATH = os.environ.get("DB_PATH", "adhkar.db")
 DEFAULT_INTERVAL = int(os.environ.get("ADHKAR_INTERVAL_MINUTES", "60"))
@@ -18908,7 +18910,7 @@ class Bot:
                 "supergroup": "المجموعة"}.get(sub.get("chat_type"), "المجموعة")
         return (f"🌿 السلام عليكم ورحمة الله وبركاته\n\n"
                 f"تم تفعيل {BOT_NAME} في هذه {kind} ✅\n"
-                f"سأنشر ذكراً {interval_label(sub['interval_minutes'])} تلقائياً "
+                f"سأنشر حديثاً وذكراً وآية وشرح آية بالتناوب {interval_label(sub['interval_minutes'])} تلقائياً "
                 f"(نص/صوتية/بطاقة/ملصق بالتناوب)، "
                 f"وأذكار الصباح على {MORNING_HOUR:02d}:00 وأذكار المساء على "
                 f"{EVENING_HOUR:02d}:00 وأذكار النوم على {SLEEP_HOUR:02d}:00 بتوقيت الجزائر.\n\n"
@@ -18945,7 +18947,7 @@ class Bot:
     def welcome_text(self, sub):
         return (f"🌿 مرحباً بك في {BOT_NAME}\n\n"
                 f"تم اشتراكك بنجاح ✅\n"
-                f"سأرسل لك ذكراً {interval_label(sub['interval_minutes'])}، "
+                f"سأرسل لك حديثاً وذكراً وآية وشرح آية بالتناوب {interval_label(sub['interval_minutes'])}، "
                 f"وأذكار الصباح على {MORNING_HOUR:02d}:00 وأذكار المساء على {EVENING_HOUR:02d}:00 "
                 f"وأذكار النوم على {SLEEP_HOUR:02d}:00 بتوقيت الجزائر.\n\n"
                 "غيّر التوقيت من ⚙️ الإعدادات، وأوقف في أي وقت بـ /stop.")
@@ -18992,8 +18994,16 @@ class Bot:
         return "text" if resp and resp.get("ok") else None
 
     def send_rotating_dhikr(self, chat_id, keyboard=None):
+        """Rotate content types per subscriber: hadith -> dhikr ->
+        ayah -> ayah+tafsir. Dhikr turns keep the media format
+        rotation (text/voice/card/sticker)."""
         counter = self.store.bump_format_counter(chat_id)
-        return self.send_dhikr(chat_id, fmt=next_format(counter), keyboard=keyboard)
+        kind, text = rotating_content.pick_content(counter, seed=abs(chat_id) % 97)
+        if text is not None:
+            resp = self.tg.send(chat_id, text, keyboard)
+            return kind if resp and resp.get("ok") else None
+        return self.send_dhikr(chat_id, fmt=next_format(counter // 4),
+                               keyboard=keyboard)
 
     def ensure_group_registered(self, chat_id, chat_type, title="",
                                 user_id=None, username=""):
