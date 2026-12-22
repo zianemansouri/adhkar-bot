@@ -1,0 +1,3 @@
+# Adhkar bot dependencies: Pillow renders the Instagram card image
+# (Arabic shaping via bundled libraqm); everything else is stdlib.
+Pillow>=11,<13
