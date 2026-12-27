@@ -47,6 +47,24 @@ EVENING_HOUR = int(os.environ.get("ADHKAR_EVENING_HOUR", "18"))
 SLEEP_HOUR = int(os.environ.get("ADHKAR_SLEEP_HOUR", "22"))
 SLEEP_ENABLED = os.environ.get("ADHKAR_SLEEP_ENABLED", "1") not in ("0", "false", "no")
 INTERVAL_CHOICES = [30, 60, 180, 360]
+# Fixed Adhkar channel/group (2026-12-27): the bot posts to the channel
+# every 30 minutes on :00/:30, and private use requires joining both the
+# channel and the group. The bot must be an administrator in both:
+# in the channel to post, in the group so getChatMember is reliable.
+REQUIRED_CHANNEL = os.environ.get("TG_REQUIRED_CHANNEL", "@dikr1dikr1")
+REQUIRED_GROUP = os.environ.get("TG_REQUIRED_GROUP", "@dikr1dikr2")
+HOURLY_CHANNEL = os.environ.get("TG_HOURLY_CHANNEL", REQUIRED_CHANNEL)
+CHANNEL_INTERVAL = int(os.environ.get("TG_CHANNEL_INTERVAL_MINUTES", "30"))
+
+
+def _tme_url(chat_ref):
+    return "https://t.me/" + str(chat_ref).lstrip("@")
+
+
+REQUIRED_CHATS = [
+    ("القناة", REQUIRED_CHANNEL, _tme_url(REQUIRED_CHANNEL)),
+    ("المجموعة", REQUIRED_GROUP, _tme_url(REQUIRED_GROUP)),
+]
 ASSETS_DIR = os.environ.get(
     "ADHKAR_ASSETS_DIR",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"))
@@ -18693,6 +18711,12 @@ class Store:
                             (minutes, now + minutes * 60, chat_id))
         return self.get(chat_id)
 
+    def set_next_due(self, chat_id, when):
+        with self.lock, self.db:
+            self.db.execute("UPDATE subscribers SET next_due=? WHERE chat_id=?",
+                            (when, chat_id))
+        return self.get(chat_id)
+
     def set_paused(self, chat_id, paused, now=None):
         now = time.time() if now is None else now
         with self.lock, self.db:
@@ -18831,6 +18855,9 @@ class Telegram:
     def send_sticker(self, chat_id, path):
         return self.send_file("sendSticker", "sticker", chat_id, path)
 
+    def get_chat(self, chat_id):
+        return self.call("getChat", chat_id=chat_id)
+
     def get_chat_member(self, chat_id, user_id):
         return self.call("getChatMember", chat_id=chat_id, user_id=user_id)
 
@@ -18852,6 +18879,7 @@ def main_keyboard(sub):
         [{"text": "⚙️ الإعدادات", "callback_data": "settings"},
          {"text": "▶️ استئناف" if paused else "⏸ إيقاف مؤقت",
           "callback_data": "resume" if paused else "pause"}],
+        [{"text": "📢 إعدادات نشر القناة", "callback_data": "channel_settings"}],
     ]
 
 
@@ -18889,6 +18917,142 @@ class Bot:
         self.tg = Telegram(token)
         self.store = store or Store()
         self.bot_username = os.environ.get("BOT_USERNAME", "") or None
+        self.hourly_channel_id = None
+        self.required_group_id = None
+
+    def is_member(self, chat_ref, user_id):
+        """True if user_id is a member of chat_ref (channel/group).
+
+        Telegram only guarantees getChatMember for other users when the
+        bot is an administrator in that chat, so a failed check counts
+        as not verified (the gate message explains the join step)."""
+        if not user_id:
+            return False
+        resp = self.tg.get_chat_member(chat_ref, user_id)
+        result = (resp or {}).get("result") or {}
+        status = result.get("status")
+        if status in ("creator", "administrator", "member"):
+            return True
+        return status == "restricted" and bool(result.get("is_member"))
+
+    def missing_memberships(self, user_id):
+        return [(label, ref, url) for label, ref, url in REQUIRED_CHATS
+                if ref and not self.is_member(ref, user_id)]
+
+    def membership_keyboard(self):
+        rows = [[{"text": f"📢 اشترك في {label}", "url": url}]
+                for label, ref, url in REQUIRED_CHATS if ref]
+        rows.append([{"text": "✅ اشتركت، تحقق الآن",
+                      "callback_data": "check_membership"}])
+        return rows
+
+    def send_membership_gate(self, chat_id, missing):
+        names = " و".join(label for label, _, _ in missing)
+        self.tg.send(
+            chat_id,
+            "🌿 السلام عليكم ورحمة الله وبركاته\n\n"
+            f"لاستخدام {BOT_NAME} لازم تشترك أولاً في {names}، "
+            "ثم اضغط «اشتركت، تحقق الآن».\n"
+            "بارك الله فيك 🤲",
+            self.membership_keyboard())
+
+    def require_membership(self, chat_id, user_id):
+        """Gate private/group use on channel+group membership."""
+        missing = self.missing_memberships(user_id)
+        if not missing:
+            return True
+        self.send_membership_gate(chat_id, missing)
+        return False
+
+    def next_slot(self, interval, now_dt=None):
+        """Next aligned posting time: :00/:30 for 30min, :00 for 1h."""
+        now_dt = now_dt or datetime.now(TZ)
+        if interval == 30:
+            slot = now_dt.replace(second=0, microsecond=0)
+            slot += timedelta(minutes=30 - slot.minute % 30)
+            return slot.timestamp()
+        if interval == 60:
+            slot = now_dt.replace(minute=0, second=0, microsecond=0)
+            return (slot + timedelta(hours=1)).timestamp()
+        return now_dt.timestamp() + interval * 60
+
+    def channel_sub(self):
+        return self.store.get(self.hourly_channel_id) if self.hourly_channel_id else None
+
+    def is_channel_admin(self, user_id):
+        if not self.hourly_channel_id or not user_id:
+            return False
+        resp = self.tg.get_chat_member(self.hourly_channel_id, user_id)
+        status = ((resp or {}).get("result") or {}).get("status")
+        return status in ADMIN_STATUSES
+
+    def channel_settings_text(self):
+        sub = self.channel_sub()
+        if not sub:
+            return "📢 القناة غير مسجلة بعد. تأكد بلي البوت مشرف فيها."
+        nxt = datetime.fromtimestamp(sub["next_due"], TZ).strftime("%H:%M")
+        state = "⏸ موقوف" if sub["paused"] else "▶️ يعمل"
+        return (f"📢 إعدادات نشر القناة {HOURLY_CHANNEL}\n\n"
+                f"الحالة: {state}\n"
+                f"النشر التلقائي: {interval_label(sub['interval_minutes'])}\n"
+                f"المنشور الجاي: {nxt} بتوقيت الجزائر\n"
+                "أذكار الصباح 06:00 والمساء 18:00 والنوم 22:00 تنشر في القناة أيضاً.\n"
+                "شرط استخدام البوت: الانضمام للقناة والمجموعة إجباري ✅\n\n"
+                "اختر تكرار النشر في القناة:")
+
+    def channel_settings_keyboard(self):
+        sub = self.channel_sub()
+        current = sub["interval_minutes"] if sub else CHANNEL_INTERVAL
+        row = [{"text": ("✅ " if m == current else "") + interval_label(m),
+                "callback_data": f"ch_interval:{m}"} for m in INTERVAL_CHOICES]
+        paused = bool(sub and sub["paused"])
+        return [row[:2], row[2:],
+                [{"text": "▶️ استئناف النشر" if paused else "⏸ إيقاف النشر",
+                  "callback_data": "ch_resume" if paused else "ch_pause"},
+                 {"text": "🌿 انشر الآن", "callback_data": "ch_now"}],
+                [{"text": "⬅️ رجوع", "callback_data": "home"}]]
+
+    def setup_required_chats(self):
+        """Register the fixed hourly channel; keep the required group
+        out of periodic posting (it is a join condition, not a target).
+
+        Runs on every start because the Render free DB is ephemeral:
+        without this the channel would stop posting after a redeploy
+        until someone interacted with the bot inside it."""
+        if HOURLY_CHANNEL:
+            resp = self.tg.get_chat(HOURLY_CHANNEL)
+            chat = (resp or {}).get("result") or {}
+            chat_id = chat.get("id")
+            if chat_id:
+                self.hourly_channel_id = chat_id
+                fresh = self.store.get(chat_id) is None
+                sub = self.store.ensure_subscriber(
+                    chat_id, chat_type="channel", title=chat.get("title", ""))
+                if fresh:
+                    # Default cadence; the channel admin can change it
+                    # from 📢 إعدادات نشر القناة (or /channel in private).
+                    self.store.set_interval(chat_id, CHANNEL_INTERVAL)
+                    sub = self.store.get(chat_id)
+                slot = self.next_slot(sub["interval_minutes"])
+                if not sub["next_due"] or sub["next_due"] > slot:
+                    self.store.set_next_due(chat_id, slot)
+                print(f"[tg] channel {HOURLY_CHANNEL} id={chat_id} "
+                      f"next_due={self.store.get(chat_id)['next_due']}",
+                      flush=True)
+            else:
+                print(f"[tg] hourly channel {HOURLY_CHANNEL} unresolved: "
+                      f"{(resp or {}).get('description', 'no result')}",
+                      flush=True)
+        if REQUIRED_GROUP:
+            resp = self.tg.get_chat(REQUIRED_GROUP)
+            chat = (resp or {}).get("result") or {}
+            chat_id = chat.get("id")
+            if chat_id:
+                self.required_group_id = chat_id
+                # Added as admin only to verify membership: do not post
+                # periodic adhkar there unless an admin later /starts.
+                if self.store.get(chat_id) is not None:
+                    self.store.unsubscribe(chat_id, tombstone=True)
 
     def is_admin(self, chat_id, chat_type, user_id, sender_chat_id=None):
         """Private chat: the user is owner. Group/channel: Telegram admin
@@ -18934,6 +19098,10 @@ class Bot:
             return None
         if chat_type not in GROUP_CHAT_TYPES:
             return None  # private unblock etc.: /start subscribes
+        if (chat.get("username") or "").lower() == REQUIRED_GROUP.lstrip("@").lower():
+            # Join-condition group: bot is admin only to verify members.
+            self.required_group_id = chat_id
+            return "required_group"
         already = self.store.get(chat_id) is not None
         sub = self.store.ensure_subscriber(
             chat_id, user.get("id"), user.get("username", ""),
@@ -19016,6 +19184,8 @@ class Bot:
         (default interval, due in one interval) unless it /stop-ed."""
         if chat_type not in GROUP_CHAT_TYPES:
             return None
+        if chat_id == self.required_group_id:
+            return None
         if self.store.get(chat_id) is not None or self.store.is_stopped(chat_id):
             return None
         sub = self.store.ensure_subscriber(
@@ -19046,6 +19216,20 @@ class Bot:
         def admin():
             return self.is_admin(chat_id, chat_type, user.get("id"), sender_chat_id)
 
+        # Membership gate: private use (and user commands in other
+        # groups) requires joining the channel + group. Admin controls
+        # in a group/channel and /stop stay available; anonymous admins
+        # posting as the chat itself cannot be membership-checked.
+        admin_control = in_group and cmd in ("/start", "/settings", "/stop")
+        if (cmd and cmd != "/stop" and not admin_control
+                and user.get("id") != ANONYMOUS_ADMIN_ID
+                and sender_chat_id != chat_id):
+            if not self.require_membership(chat_id, user.get("id")):
+                return
+        elif not cmd and not in_group:
+            if not self.require_membership(chat_id, user.get("id")):
+                return
+
         if cmd == "/start":
             if in_group and not admin():
                 self.tg.send(chat_id, "🌿 النشر التلقائي يفعّله مشرفو المجموعة. "
@@ -19058,6 +19242,14 @@ class Bot:
             else:
                 self.tg.send(chat_id, self.welcome_text(sub), main_keyboard(sub))
             self.send_rotating_dhikr(chat_id)
+        elif cmd == "/channel":
+            if chat_type != "private":
+                return
+            if not self.is_channel_admin(user.get("id")):
+                self.tg.send(chat_id, "📢 إعدادات نشر القناة لمسؤولي القناة فقط.")
+                return
+            self.tg.send(chat_id, self.channel_settings_text(),
+                         self.channel_settings_keyboard())
         elif cmd == "/dhikr":
             self.send_rotating_dhikr(chat_id, main_keyboard(self.store.get(chat_id)))
         elif cmd == "/categories":
@@ -19087,6 +19279,7 @@ class Bot:
                          f"الأوامر:\n/start الاشتراك\n/dhikr ذكر عشوائي\n"
                          f"/categories تصنيفات الأذكار ({TOTAL_ADHKAR} ذكراً)\n"
                          + cats +
+                         "\n/channel إعدادات نشر القناة (لمسؤولي القناة)"
                          "\n/settings الإعدادات والتكرار (للمشرفين في المجموعات)"
                          "\n/stop إلغاء الاشتراك (للمشرفين في المجموعات)")
         elif not in_group:
@@ -19104,12 +19297,72 @@ class Bot:
                 chat_id, chat_type, chat.get("title", ""),
                 (query.get("from") or {}).get("id"),
                 (query.get("from") or {}).get("username", ""))
+        if data == "check_membership":
+            user = query.get("from") or {}
+            missing = self.missing_memberships(user.get("id"))
+            if missing:
+                names = " و".join(label for label, _, _ in missing)
+                self.tg.call("answerCallbackQuery",
+                             callback_query_id=query["id"],
+                             text=f"ما زال الاشتراك ناقصاً في {names}. "
+                                  "اشترك ثم اضغط تحقق مرة أخرى.",
+                             show_alert=True)
+                return
+            self.tg.call("answerCallbackQuery", callback_query_id=query["id"],
+                         text="تم التحقق ✅ بارك الله فيك")
+            if chat_type == "private":
+                sub = self.store.subscribe(
+                    chat_id, user.get("id"), user.get("username", ""),
+                    chat_type=chat_type, title=chat.get("title", ""))
+                self.tg.send(chat_id, self.welcome_text(sub),
+                             main_keyboard(sub))
+                self.send_rotating_dhikr(chat_id)
+            else:
+                self.tg.send(chat_id, "✅ تم التحقق من اشتراكك. "
+                                      "ابعث /dhikr لذكر الآن.")
+            return
         admin_only = (data in ("settings", "pause", "resume", "stop", "sleep_toggle")
                       or data.startswith("interval:"))
+        if not (admin_only and chat_type in GROUP_CHAT_TYPES) and data != "stop":
+            if not self.require_membership(
+                    chat_id, (query.get("from") or {}).get("id")):
+                self.tg.call("answerCallbackQuery",
+                             callback_query_id=query["id"])
+                return
         if admin_only and not self.is_admin(
                 chat_id, chat_type, (query.get("from") or {}).get("id")):
             self.tg.call("answerCallbackQuery", callback_query_id=query["id"],
                          text="للمشرفين فقط ⚙️", show_alert=True)
+            return
+        if data == "channel_settings" or data.startswith("ch_"):
+            user = query.get("from") or {}
+            if not self.is_channel_admin(user.get("id")):
+                self.tg.call("answerCallbackQuery",
+                             callback_query_id=query["id"],
+                             text="📢 إعدادات نشر القناة لمسؤولي القناة فقط.",
+                             show_alert=True)
+                return
+            self.tg.call("answerCallbackQuery", callback_query_id=query["id"])
+            cid = self.hourly_channel_id
+            if data.startswith("ch_interval:"):
+                minutes = int(data.split(":")[1])
+                if minutes in INTERVAL_CHOICES and cid:
+                    self.store.set_interval(cid, minutes)
+                    self.store.set_next_due(cid, self.next_slot(minutes))
+            elif data in ("ch_pause", "ch_resume") and cid:
+                self.store.set_paused(cid, data == "ch_pause")
+                if data == "ch_resume":
+                    sub = self.channel_sub()
+                    self.store.set_next_due(
+                        cid, self.next_slot(sub["interval_minutes"]))
+            elif data == "ch_now" and cid:
+                ok = self.send_rotating_dhikr(cid)
+                self.tg.send(chat_id, "✅ تم النشر في القناة الآن."
+                             if ok else "⚠️ ما قدرتش ننشر في القناة، "
+                                        "تأكد بلي البوت مشرف وعنده صلاحية النشر.")
+                return
+            self.tg.send(chat_id, self.channel_settings_text(),
+                         self.channel_settings_keyboard())
             return
         self.tg.call("answerCallbackQuery", callback_query_id=query["id"])
         if data == "dhikr":
@@ -19168,11 +19421,23 @@ class Bot:
         now_dt = now_dt or datetime.fromtimestamp(now, TZ)
         sent = 0
         kind = scheduled_kind(now_dt)
+        member_cache = {}
+
+        def private_member(sub):
+            if sub.get("chat_type") != "private":
+                return True
+            uid = sub.get("user_id") or sub["chat_id"]
+            if uid not in member_cache:
+                member_cache[uid] = not self.missing_memberships(uid)
+            return member_cache[uid]
+
         if kind:
             day = now_dt.strftime("%Y-%m-%d")
             title, items = COLLECTIONS[kind]
             for sub in self.store.all_active():
                 if kind == "sleep" and not sub.get("sleep_enabled", 1):
+                    continue
+                if not private_member(sub):
                     continue
                 if not self.store.already_sent_today(sub["chat_id"], kind, day):
                     ok = all((self.tg.send(sub["chat_id"], chunk) or {}).get("ok")
@@ -19184,6 +19449,17 @@ class Bot:
                         print(f"[tg] {kind} send failed chat_id={sub['chat_id']}",
                               flush=True)
         for sub in self.store.due_subscribers(now):
+            if not private_member(sub):
+                # Left the channel/group: hold sends, recheck next hour.
+                self.store.defer(sub["chat_id"], 3600, now)
+                continue
+            if (kind and sub["chat_id"] == self.hourly_channel_id
+                    and self.store.already_sent_today(sub["chat_id"], kind,
+                                                      now_dt.strftime("%Y-%m-%d"))):
+                # Collection already posted this hour; it replaces the
+                # rotating post in the channel (06:00/18:00/22:00).
+                self.store.mark_sent(sub["chat_id"], now)
+                continue
             if self.send_rotating_dhikr(sub["chat_id"]):
                 self.store.mark_sent(sub["chat_id"], now)
                 sent += 1
@@ -19205,6 +19481,10 @@ class Bot:
             time.sleep(20)
 
     def run(self):
+        try:
+            self.setup_required_chats()
+        except Exception as e:
+            print("required chats setup error:", type(e).__name__, flush=True)
         threading.Thread(target=self.scheduler_loop, daemon=True).start()
         if not self.bot_username:
             me = self.tg.call("getMe")
