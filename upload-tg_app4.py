@@ -54,6 +54,7 @@ INTERVAL_CHOICES = [30, 60, 180, 360]
 REQUIRED_CHANNEL = os.environ.get("TG_REQUIRED_CHANNEL", "@dikr1dikr1")
 REQUIRED_GROUP = os.environ.get("TG_REQUIRED_GROUP", "@dikr1dikr2")
 HOURLY_CHANNEL = os.environ.get("TG_HOURLY_CHANNEL", REQUIRED_CHANNEL)
+CHANNEL_INTERVAL = int(os.environ.get("TG_CHANNEL_INTERVAL_MINUTES", "30"))
 
 
 def _tme_url(chat_ref):
@@ -18878,6 +18879,7 @@ def main_keyboard(sub):
         [{"text": "⚙️ الإعدادات", "callback_data": "settings"},
          {"text": "▶️ استئناف" if paused else "⏸ إيقاف مؤقت",
           "callback_data": "resume" if paused else "pause"}],
+        [{"text": "📢 إعدادات نشر القناة", "callback_data": "channel_settings"}],
     ]
 
 
@@ -18962,6 +18964,54 @@ class Bot:
         self.send_membership_gate(chat_id, missing)
         return False
 
+    def next_slot(self, interval, now_dt=None):
+        """Next aligned posting time: :00/:30 for 30min, :00 for 1h."""
+        now_dt = now_dt or datetime.now(TZ)
+        if interval == 30:
+            slot = now_dt.replace(second=0, microsecond=0)
+            slot += timedelta(minutes=30 - slot.minute % 30)
+            return slot.timestamp()
+        if interval == 60:
+            slot = now_dt.replace(minute=0, second=0, microsecond=0)
+            return (slot + timedelta(hours=1)).timestamp()
+        return now_dt.timestamp() + interval * 60
+
+    def channel_sub(self):
+        return self.store.get(self.hourly_channel_id) if self.hourly_channel_id else None
+
+    def is_channel_admin(self, user_id):
+        if not self.hourly_channel_id or not user_id:
+            return False
+        resp = self.tg.get_chat_member(self.hourly_channel_id, user_id)
+        status = ((resp or {}).get("result") or {}).get("status")
+        return status in ADMIN_STATUSES
+
+    def channel_settings_text(self):
+        sub = self.channel_sub()
+        if not sub:
+            return "📢 القناة غير مسجلة بعد. تأكد بلي البوت مشرف فيها."
+        nxt = datetime.fromtimestamp(sub["next_due"], TZ).strftime("%H:%M")
+        state = "⏸ موقوف" if sub["paused"] else "▶️ يعمل"
+        return (f"📢 إعدادات نشر القناة {HOURLY_CHANNEL}\n\n"
+                f"الحالة: {state}\n"
+                f"النشر التلقائي: {interval_label(sub['interval_minutes'])}\n"
+                f"المنشور الجاي: {nxt} بتوقيت الجزائر\n"
+                "أذكار الصباح 06:00 والمساء 18:00 والنوم 22:00 تنشر في القناة أيضاً.\n"
+                "شرط استخدام البوت: الانضمام للقناة والمجموعة إجباري ✅\n\n"
+                "اختر تكرار النشر في القناة:")
+
+    def channel_settings_keyboard(self):
+        sub = self.channel_sub()
+        current = sub["interval_minutes"] if sub else CHANNEL_INTERVAL
+        row = [{"text": ("✅ " if m == current else "") + interval_label(m),
+                "callback_data": f"ch_interval:{m}"} for m in INTERVAL_CHOICES]
+        paused = bool(sub and sub["paused"])
+        return [row[:2], row[2:],
+                [{"text": "▶️ استئناف النشر" if paused else "⏸ إيقاف النشر",
+                  "callback_data": "ch_resume" if paused else "ch_pause"},
+                 {"text": "🌿 انشر الآن", "callback_data": "ch_now"}],
+                [{"text": "⬅️ رجوع", "callback_data": "home"}]]
+
     def setup_required_chats(self):
         """Register the fixed hourly channel; keep the required group
         out of periodic posting (it is a join condition, not a target).
@@ -18975,20 +19025,18 @@ class Bot:
             chat_id = chat.get("id")
             if chat_id:
                 self.hourly_channel_id = chat_id
+                fresh = self.store.get(chat_id) is None
                 sub = self.store.ensure_subscriber(
                     chat_id, chat_type="channel", title=chat.get("title", ""))
-                now_dt = datetime.now(TZ)
-                # Next :00/:30 slot (Africa/Algiers).
-                slot = now_dt.replace(second=0, microsecond=0)
-                slot += timedelta(minutes=30 - slot.minute % 30)
-                next_slot = slot.timestamp()
-                # Every 30 minutes; never push an earlier due time out.
-                if (sub["interval_minutes"] != 30 or sub["paused"]
-                        or not sub["next_due"] or sub["next_due"] > next_slot):
-                    self.store.set_interval(chat_id, 30)
-                    self.store.set_paused(chat_id, False)
-                    self.store.set_next_due(chat_id, next_slot)
-                print(f"[tg] channel {HOURLY_CHANNEL} every 30min id={chat_id} "
+                if fresh:
+                    # Default cadence; the channel admin can change it
+                    # from 📢 إعدادات نشر القناة (or /channel in private).
+                    self.store.set_interval(chat_id, CHANNEL_INTERVAL)
+                    sub = self.store.get(chat_id)
+                slot = self.next_slot(sub["interval_minutes"])
+                if not sub["next_due"] or sub["next_due"] > slot:
+                    self.store.set_next_due(chat_id, slot)
+                print(f"[tg] channel {HOURLY_CHANNEL} id={chat_id} "
                       f"next_due={self.store.get(chat_id)['next_due']}",
                       flush=True)
             else:
@@ -19194,6 +19242,14 @@ class Bot:
             else:
                 self.tg.send(chat_id, self.welcome_text(sub), main_keyboard(sub))
             self.send_rotating_dhikr(chat_id)
+        elif cmd == "/channel":
+            if chat_type != "private":
+                return
+            if not self.is_channel_admin(user.get("id")):
+                self.tg.send(chat_id, "📢 إعدادات نشر القناة لمسؤولي القناة فقط.")
+                return
+            self.tg.send(chat_id, self.channel_settings_text(),
+                         self.channel_settings_keyboard())
         elif cmd == "/dhikr":
             self.send_rotating_dhikr(chat_id, main_keyboard(self.store.get(chat_id)))
         elif cmd == "/categories":
@@ -19223,6 +19279,7 @@ class Bot:
                          f"الأوامر:\n/start الاشتراك\n/dhikr ذكر عشوائي\n"
                          f"/categories تصنيفات الأذكار ({TOTAL_ADHKAR} ذكراً)\n"
                          + cats +
+                         "\n/channel إعدادات نشر القناة (لمسؤولي القناة)"
                          "\n/settings الإعدادات والتكرار (للمشرفين في المجموعات)"
                          "\n/stop إلغاء الاشتراك (للمشرفين في المجموعات)")
         elif not in_group:
@@ -19276,6 +19333,36 @@ class Bot:
                 chat_id, chat_type, (query.get("from") or {}).get("id")):
             self.tg.call("answerCallbackQuery", callback_query_id=query["id"],
                          text="للمشرفين فقط ⚙️", show_alert=True)
+            return
+        if data == "channel_settings" or data.startswith("ch_"):
+            user = query.get("from") or {}
+            if not self.is_channel_admin(user.get("id")):
+                self.tg.call("answerCallbackQuery",
+                             callback_query_id=query["id"],
+                             text="📢 إعدادات نشر القناة لمسؤولي القناة فقط.",
+                             show_alert=True)
+                return
+            self.tg.call("answerCallbackQuery", callback_query_id=query["id"])
+            cid = self.hourly_channel_id
+            if data.startswith("ch_interval:"):
+                minutes = int(data.split(":")[1])
+                if minutes in INTERVAL_CHOICES and cid:
+                    self.store.set_interval(cid, minutes)
+                    self.store.set_next_due(cid, self.next_slot(minutes))
+            elif data in ("ch_pause", "ch_resume") and cid:
+                self.store.set_paused(cid, data == "ch_pause")
+                if data == "ch_resume":
+                    sub = self.channel_sub()
+                    self.store.set_next_due(
+                        cid, self.next_slot(sub["interval_minutes"]))
+            elif data == "ch_now" and cid:
+                ok = self.send_rotating_dhikr(cid)
+                self.tg.send(chat_id, "✅ تم النشر في القناة الآن."
+                             if ok else "⚠️ ما قدرتش ننشر في القناة، "
+                                        "تأكد بلي البوت مشرف وعنده صلاحية النشر.")
+                return
+            self.tg.send(chat_id, self.channel_settings_text(),
+                         self.channel_settings_keyboard())
             return
         self.tg.call("answerCallbackQuery", callback_query_id=query["id"])
         if data == "dhikr":
