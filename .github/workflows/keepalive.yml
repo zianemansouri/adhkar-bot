@@ -1,0 +1,27 @@
+name: Keep Render service awake
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render service
+        run: |
+          for attempt in 1 2 3 4 5; do
+            echo "Attempt $attempt of 5"
+            status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 90 https://adhkar-tr2t.onrender.com/ || echo "000")
+            echo "HTTP status: $status"
+            if [ "$status" = "200" ]; then
+              echo "Service is awake."
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              sleep 15
+            fi
+          done
+          echo "Service did not return HTTP 200 after 5 attempts."
+          exit 1
